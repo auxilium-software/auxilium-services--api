@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Common.Utilities;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.File;
@@ -62,21 +63,12 @@ public class SingleUserController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, access, error) = await RequireUserCapabilityAsync(
+                userId,
+                UserCapabilityEnum.ViewBasic,
+                "You may not access this user."
+            );
             if (error != null) return error;
-
-            UserEntityModel targetUser = Db.Users.FirstOrDefault(u => u.Id == userId);
-            if (targetUser == null)
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel
-                {
-                    Detail = "The targeted User does not exist."
-                });
-
-            if (await ControllerUtilities.HasUserGotConnectionToUser(Db, user!, targetUser) == false)
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You may not access this user."
-                });
 
             var userDoc = await Db.Users
                 .Include(u => u.AdditionalProperties)
@@ -88,8 +80,8 @@ public class SingleUserController : LoggedInControllerBase
                 return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "User not found" });
             }
 
-            var response = ControllerUtilities.UserMapToUserResponseModel(userDoc, user!.IsAdministrator);
-            await ControllerUtilities.EnrichEnumPropertiesAsync(response.AdditionalProperties, _dataEnumeratorService, user.LanguagePreference);
+            var response = ControllerUtilities.UserMapToUserResponseModel(userDoc, access!);
+            await ControllerUtilities.EnrichEnumPropertiesAsync(response.AdditionalProperties, _dataEnumeratorService, user!.LanguagePreference);
             return StatusCode(StatusCodes.Status200OK, response);
         }
         catch (Exception ex)
@@ -116,21 +108,12 @@ public class SingleUserController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, access, error) = await RequireUserCapabilityAsync(
+                userId,
+                UserCapabilityEnum.EditProfile,
+                "You may not modify this user."
+            );
             if (error != null) return error;
-
-            UserEntityModel targetUser = Db.Users.FirstOrDefault(u => u.Id == userId);
-            if (targetUser == null)
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel
-                {
-                    Detail = "The targeted User does not exist."
-                });
-
-            if (await ControllerUtilities.HasUserGotConnectionToUser(Db, user!, targetUser) == false)
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You may not access this user."
-                });
 
             var totpError = await RequireTotpAsync(user!.Id);
             if (totpError != null) return totpError;
@@ -148,7 +131,6 @@ public class SingleUserController : LoggedInControllerBase
             // apply changes only for fields that were provided
             if (request.FullName != null && request.FullName != userDoc.FullName)
             {
-                var oldValue = userDoc.FullName;
                 userDoc.FullName = request.FullName;
             }
 
@@ -183,11 +165,11 @@ public class SingleUserController : LoggedInControllerBase
             await Db.SaveChangesAsync();
 
             Logger.LogInformation(
-                "User {UserId} updated by admin {AdminId}",
+                "User {UserId} updated by user {ActorId}",
                 userId, user.Id
             );
 
-            var response = ControllerUtilities.UserMapToUserResponseModel(userDoc, true);
+            var response = ControllerUtilities.UserMapToUserResponseModel(userDoc, access!);
             await ControllerUtilities.EnrichEnumPropertiesAsync(response.AdditionalProperties, _dataEnumeratorService, user.LanguagePreference);
             return StatusCode(StatusCodes.Status200OK, response);
         }

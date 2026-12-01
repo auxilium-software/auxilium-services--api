@@ -1,0 +1,142 @@
+{
+  /**
+    Single source of truth for who can see and do what.
+    Relationship and capability names must match CaseRelationshipEnum / CaseCapabilityEnum / UserRelationshipEnum / UserCapabilityEnum exactly - unknown names stop the API from starting.
+    Anything not listed here is denied.
+  */
+  "cases": {
+    "relationships": {
+      "Administrator": [
+        "ViewSummary",
+        "ViewInternalDetail",
+        "ViewProperties",
+        "ViewFiles",
+        "UploadFiles",
+        "DeleteFiles",
+        "ViewMessages",
+        "PostMessages",
+        "DeleteMessages",
+        "EditCase",
+        "ManageTodos",
+        "ManageTimeline",
+        "ManageProperties",
+        "ManageClients",
+        "ManageWorkers"
+      ],
+      "AssignedWorker": [
+        "ViewSummary",
+        "ViewInternalDetail",
+        "ViewProperties",
+        "ViewFiles",
+        "UploadFiles",
+        "DeleteFiles",
+        "ViewMessages",
+        "PostMessages",
+        "DeleteMessages",
+        "EditCase",
+        "ManageTodos",
+        "ManageTimeline",
+        "ManageProperties",
+        "ManageClients",
+        "ManageWorkers"
+      ],
+      "CaseWorkerManager": [
+        "ViewSummary",
+        "ViewInternalDetail",
+        "ViewProperties",
+        "ManageWorkers"
+      ],
+      "Client": [
+        "ViewSummary",
+        "ViewFiles",
+        "UploadFiles",
+        "ViewMessages",
+        "PostMessages"
+      ]
+    },
+    /**
+      For each sensitivity level, which relationships are honoured at all.
+      A relationship not listed for a case's level grants nothing on that case.
+    */
+    "sensitivity": {
+      "Public": [
+        "Administrator",
+        "AssignedWorker",
+        "CaseWorkerManager",
+        "Client"
+      ],
+      "Internal": [
+        "Administrator",
+        "AssignedWorker",
+        "CaseWorkerManager",
+        "Client"
+      ],
+      "Confidential": [
+        "Administrator",
+        "AssignedWorker",
+        "CaseWorkerManager",
+        "Client"
+      ],
+      "Restricted": [
+        "Administrator",
+        "AssignedWorker",
+        "Client"
+      ]
+    }
+  },
+  "users": {
+    "relationships": {
+      "Self": [
+        "ViewBasic",
+        "ViewContact",
+        "ViewAddress",
+        "ViewProperties",
+        "ViewFiles",
+        "ViewAccountStatus",
+        "EditProfile",
+        "ManageProperties",
+        "UploadFiles",
+        "DeleteFiles"
+      ],
+      "Administrator": [
+        "ViewBasic",
+        "ViewContact",
+        "ViewAddress",
+        "ViewProperties",
+        "ViewFiles",
+        "ViewAccountStatus",
+        "EditProfile",
+        "ManageProperties",
+        "UploadFiles",
+        "DeleteFiles"
+      ],
+      "CaseWorkerManager": [
+        "ViewBasic",
+        "ViewContact",
+        "ViewAddress",
+        "ViewProperties"
+      ],
+      "WorkerOfClient": [
+        "ViewBasic",
+        "ViewContact",
+        "ViewAddress",
+        "ViewProperties",
+        "ViewFiles",
+        "EditProfile",
+        "ManageProperties",
+        "UploadFiles"
+      ],
+      "CoWorker": [
+        "ViewBasic",
+        "ViewContact",
+        "ViewAddress"
+      ],
+      "ClientOfWorker": [
+        "ViewBasic"
+      ],
+      "CoClient": [
+        "ViewBasic"
+      ]
+    }
+  }
+}

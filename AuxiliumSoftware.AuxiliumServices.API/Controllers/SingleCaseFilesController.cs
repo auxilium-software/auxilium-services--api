@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Common.Utilities;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.File;
@@ -48,27 +49,16 @@ public class SingleCaseFilesController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.UploadFiles,
+                "You don't have permission to upload files to this case"
+            );
             if (error != null) return error;
 
             if (request.File == null || request.File.Length == 0)
             {
                 return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel { Detail = "No file provided" });
-            }
-
-            var caseDoc = await _caseDocService.GetDocumentAsync(caseId);
-            if (caseDoc == null)
-            {
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" });
-            }
-
-            // check case access
-            if (!await _caseDocService.CheckUserAccessAsync(caseId, user!))
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to upload files to this case"
-                });
             }
 
             // read the contents of the file
@@ -120,16 +110,12 @@ public class SingleCaseFilesController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (_, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.ViewFiles,
+                "You don't have permission to view files on this case"
+            );
             if (error != null) return error;
-
-            if (!await _caseDocService.CheckUserAccessAsync(caseId, user!))
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to access this case"
-                });
-            }
 
             var fileMetadata = await _fileService.GetCaseFileMetadataAsync(fileId);
             if (fileMetadata == null)
@@ -172,16 +158,12 @@ public class SingleCaseFilesController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (_, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.ViewFiles,
+                "You don't have permission to view files on this case"
+            );
             if (error != null) return error;
-
-            if (!await _caseDocService.CheckUserAccessAsync(caseId, user!))
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to access this case"
-                });
-            }
 
             var fileMetadata = await _fileService.GetCaseFileMetadataAsync(fileId);
             if (fileMetadata == null)
@@ -230,24 +212,12 @@ public class SingleCaseFilesController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.DeleteFiles,
+                "Only case workers and admins can delete files"
+            );
             if (error != null) return error;
-
-            var caseDoc = await _caseDocService.GetDocumentAsync(caseId);
-            if (caseDoc == null)
-            {
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" });
-            }
-
-            // only case workers and admins can delete files
-            var isWorker = caseDoc.Workers?.Any(w => w.UserId == user!.Id) ?? false;
-            if (!user!.IsAdministrator && !isWorker)
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "Only case workers and admins can delete files"
-                });
-            }
 
             var fileMetadata = await _fileService.GetCaseFileMetadataAsync(fileId);
             if (fileMetadata == null)
@@ -264,7 +234,7 @@ public class SingleCaseFilesController : LoggedInControllerBase
 
             this.Logger.LogInformation(
                 "Deleted file {FileId} from case {CaseId} by user {UserId}",
-                fileId, caseId, user.Id
+                fileId, caseId, user!.Id
             );
 
             return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());

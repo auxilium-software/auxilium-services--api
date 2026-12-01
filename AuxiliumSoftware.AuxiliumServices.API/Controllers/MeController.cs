@@ -87,6 +87,13 @@ public class MeController : LoggedInControllerBase
                 IsEmailVerified = userDoc.HasEmailAddressBeenVerified,
                 OnboardingCompletedAt = userDoc.OnboardingCompletedAtUtc,
 
+                AddressLine1 = userDoc.AddressLine1 ?? string.Empty,
+                AddressLine2 = userDoc.AddressLine2 ?? string.Empty,
+                Town = userDoc.Town ?? string.Empty,
+                County = userDoc.County ?? string.Empty,
+                Postcode = userDoc.Postcode ?? string.Empty,
+                Country = userDoc.Country ?? string.Empty,
+
                 FullName = userDoc.FullName ?? string.Empty,
                 LanguagePreference = userDoc.LanguagePreference ?? string.Empty,
 

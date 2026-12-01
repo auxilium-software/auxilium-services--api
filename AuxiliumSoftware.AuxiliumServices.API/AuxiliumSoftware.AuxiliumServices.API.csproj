@@ -23,4 +23,8 @@
   <ItemGroup>
     <Folder Include="Properties\" />
   </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Common\Authorisation\access-policy.jsonc" />
+  </ItemGroup>
 </Project>

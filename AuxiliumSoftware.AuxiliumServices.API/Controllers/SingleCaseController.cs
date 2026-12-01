@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Common.Utilities;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.Case;
@@ -58,7 +59,11 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
         {
             try
             {
-                var (user, error) = await GetCurrentUserAsync();
+                var (user, access, error) = await RequireCaseCapabilityAsync(
+                    caseId,
+                    CaseCapabilityEnum.ViewSummary,
+                    "You don't have permission to view this case"
+                );
                 if (error != null) return error;
 
                 var caseEntity = await Db.Cases
@@ -69,6 +74,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
                     .Include(c => c.Todos)
                     .Include(c => c.TimelineEntries)
                     .Include(c => c.AdditionalProperties)
+                    .AsSplitQuery()
                     .FirstOrDefaultAsync(c => c.Id == caseId);
 
                 if (caseEntity == null)
@@ -76,26 +82,15 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
                     return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" });
                 }
 
-                // check access -> is admin OR client OR worker
-                var hasAccess = user!.IsAdministrator ||
-                              (caseEntity.Clients ?? []).Any(cl => cl.UserId == user.Id) ||
-                              (caseEntity.Workers ?? []).Any(w => w.UserId == user.Id);
+                var auditLog = access!.Has(CaseCapabilityEnum.ViewInternalDetail)
+                    ? await Db.Log_CaseModificationEvents
+                        .Where(a => a.CaseId == caseEntity.Id
+                            && (a.EntityType == CaseEntityTypeEnum.Case_Client || a.EntityType == CaseEntityTypeEnum.Case_Worker)
+                            && (a.Action == AuditLogActionTypeEnum.Assignment || a.Action == AuditLogActionTypeEnum.Unassignment))
+                        .ToListAsync()
+                    : null;
 
-                if (!hasAccess)
-                {
-                    return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                    {
-                        Detail = "You don't have permission to view this case"
-                    });
-                }
-
-                var auditLog = await Db.Log_CaseModificationEvents
-                    .Where(a => a.CaseId == caseEntity.Id
-                        && (a.EntityType == CaseEntityTypeEnum.Case_Client || a.EntityType == CaseEntityTypeEnum.Case_Worker)
-                        && (a.Action == AuditLogActionTypeEnum.Assignment || a.Action == AuditLogActionTypeEnum.Unassignment))
-                    .ToListAsync();
-
-                var response = ControllerUtilities.CaseMapToCaseResponseModel(caseEntity, auditLog);
+                var response = ControllerUtilities.CaseMapToCaseResponseModel(caseEntity, access, auditLog);
                 await ControllerUtilities.EnrichEnumPropertiesAsync(response.AdditionalProperties, _dataEnumeratorService, user!.LanguagePreference);
                 return StatusCode(StatusCodes.Status200OK, response);
             }
@@ -119,7 +114,11 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
         {
             try
             {
-                var (user, error) = await GetCurrentUserAsync();
+                var (user, _, error) = await RequireCaseCapabilityAsync(
+                    caseId,
+                    CaseCapabilityEnum.EditCase,
+                    "Only case workers can update cases"
+                );
                 if (error != null) return error;
 
                 var caseEntity = await Db.Cases
@@ -130,18 +129,6 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
                 if (caseEntity == null)
                 {
                     return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" });
-                }
-
-                // only workers can update cases
-                var canUpdate = user!.IsAdministrator ||
-                              (caseEntity.Workers ?? []).Any(w => w.UserId == user.Id);
-
-                if (!canUpdate)
-                {
-                    return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                    {
-                        Detail = "Only case workers can update cases"
-                    });
                 }
 
                 // apply updates
@@ -158,7 +145,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
                     caseEntity.Sensitivity = request.Sensitivity ?? CaseSensitivityEnum.Confidential;
 
                 caseEntity.LastUpdatedAtUtc = DateTime.UtcNow;
-                caseEntity.LastUpdatedByUserId = user.Id;
+                caseEntity.LastUpdatedByUserId = user!.Id;
 
                 //TODO: don't use EF directly here
                 await Db.SaveChangesAsync();
@@ -170,8 +157,10 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
                 await Db.Entry(caseEntity).Collection(c => c.Messages!).LoadAsync();
                 await Db.Entry(caseEntity).Collection(c => c.Todos!).LoadAsync();
                 await Db.Entry(caseEntity).Collection(c => c.AdditionalProperties!).LoadAsync();
+                await Db.Entry(caseEntity).Collection(c => c.TimelineEntries!).LoadAsync();
 
-                var response = ControllerUtilities.CaseMapToCaseResponseModel(caseEntity);
+                var updatedAccess = AccessPolicy.GetCaseAccess(user!, caseEntity);
+                var response = ControllerUtilities.CaseMapToCaseResponseModel(caseEntity, updatedAccess);
                 await ControllerUtilities.EnrichEnumPropertiesAsync(response.AdditionalProperties, _dataEnumeratorService, user!.LanguagePreference);
                 return StatusCode(StatusCodes.Status200OK, response);
             }

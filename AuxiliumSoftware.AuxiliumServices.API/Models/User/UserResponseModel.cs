@@ -46,6 +46,32 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.User
 
 
         [Required]
+        [JsonPropertyName("addressLine1")]
+        public required string AddressLine1 { get; set; }
+
+        [Required]
+        [JsonPropertyName("addressLine2")]
+        public required string AddressLine2 { get; set; }
+
+        [Required]
+        [JsonPropertyName("town")]
+        public required string Town { get; set; }
+
+        [Required]
+        [JsonPropertyName("county")]
+        public required string County { get; set; }
+
+        [Required]
+        [JsonPropertyName("postcode")]
+        public required string Postcode { get; set; }
+
+        [Required]
+        [JsonPropertyName("country")]
+        public required string Country { get; set; }
+
+
+
+        [Required]
         [JsonPropertyName("additionalProperties")]
         public required Dictionary<string, AdditionalPropertySubStructureDTO> AdditionalProperties { get; set; }
 

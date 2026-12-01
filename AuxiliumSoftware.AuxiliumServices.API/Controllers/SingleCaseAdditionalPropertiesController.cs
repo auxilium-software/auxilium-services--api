@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Mappers;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.AdditionalProperty;
@@ -44,6 +45,23 @@ public class SingleCaseAdditionalPropertiesController : LoggedInControllerBase
         bool requireWorker = false
     )
     {
+        var access = await AccessPolicy.GetCaseAccessAsync(user, caseId);
+        if (access == null || !access.Has(CaseCapabilityEnum.ViewSummary))
+        {
+            return (null, StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" }));
+        }
+
+        var required = requireWorker ? CaseCapabilityEnum.ManageProperties : CaseCapabilityEnum.ViewProperties;
+        if (!access.Has(required))
+        {
+            return (null, StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
+            {
+                Detail = requireWorker
+                    ? "Only case workers can modify properties"
+                    : "You don't have permission to view this case's properties"
+            }));
+        }
+
         var caseEntity = await Db.Cases
             .Include(c => c.Clients)
             .Include(c => c.Workers)
@@ -52,30 +70,6 @@ public class SingleCaseAdditionalPropertiesController : LoggedInControllerBase
         if (caseEntity == null)
         {
             return (null, StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" }));
-        }
-
-        var isWorker = (caseEntity.Workers ?? []).Any(w => w.UserId == user.Id);
-        var isClient = (caseEntity.Clients ?? []).Any(c => c.UserId == user.Id);
-
-        if (requireWorker)
-        {
-            if (!user.IsAdministrator && !isWorker)
-            {
-                return (null, StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "Only case workers can modify properties"
-                }));
-            }
-        }
-        else
-        {
-            if (!user.IsAdministrator && !isWorker && !isClient)
-            {
-                return (null, StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to view this case"
-                }));
-            }
         }
 
         return (caseEntity, null);

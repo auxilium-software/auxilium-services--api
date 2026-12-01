@@ -1,4 +1,7 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Filters;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Misc;
+using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Services;
+using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Services.Implementations;
+using AuxiliumSoftware.AuxiliumServices.API.Filters;
 using AuxiliumSoftware.AuxiliumServices.API.JsonSerialisationConverters;
 using AuxiliumSoftware.AuxiliumServices.API.Metrics;
 using AuxiliumSoftware.AuxiliumServices.API.Middleware;
@@ -177,6 +180,9 @@ builder.Services.AddScoped<IUserMergeService, UserMergeService>();
 
 builder.Services.AddScoped<IWebApplicationFirewallService, WebApplicationFirewallService>();
 builder.Services.AddScoped<ITotpService, TotpService>();
+
+builder.Services.AddSingleton(AccessPolicyDefinition.Load(builder.Configuration["API:AccessPolicy:Path"]));
+builder.Services.AddScoped<IAccessPolicyService, AccessPolicyService>();
 
 
 var rabbitConfig = builder.Configuration

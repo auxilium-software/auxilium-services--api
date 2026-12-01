@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Misc;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Common.Utilities;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.User;
@@ -116,7 +117,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
                     );
                 }
 
-                return StatusCode(StatusCodes.Status200OK, ControllerUtilities.UserMapToUserResponseModel(userDoc, true));
+                var targetAccess = await AccessPolicy.GetUserAccessAsync(user!, userDoc.Id) ?? UserAccess.None;
+                return StatusCode(StatusCodes.Status200OK, ControllerUtilities.UserMapToUserResponseModel(userDoc, targetAccess));
             }
             catch (Exception ex)
             {
@@ -144,7 +146,6 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
                 var (user, error) = await GetCurrentUserAsync();
                 if (error != null) return error;
 
-                await this.RequireAdminAsync();
 
                 var totpError = await RequireTotpAsync(user!.Id);
                 if (totpError != null) return totpError;

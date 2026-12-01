@@ -1,4 +1,6 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Mappers;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Misc;
+using AuxiliumSoftware.AuxiliumServices.API.Mappers;
 using AuxiliumSoftware.AuxiliumServices.API.Models.Case;
 using AuxiliumSoftware.AuxiliumServices.API.Models.User;
 using AuxiliumSoftware.AuxiliumServices.Common.DataTransferObjects;
@@ -8,7 +10,6 @@ using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.Enumerators;
 using AuxiliumSoftware.AuxiliumServices.Common.Services;
 using AuxiliumSoftware.AuxiliumServices.Common.Services.Implementations;
 using Microsoft.EntityFrameworkCore;
-using static Microsoft.EntityFrameworkCore.DbLoggerCategory;
 
 namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
 {
@@ -74,63 +75,63 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
 
 
 
-        public static UserResponseModel UserMapToUserResponseModel(UserEntityModel userDoc, bool isAdmin)
+        public static UserResponseModel UserMapToUserResponseModel(UserEntityModel userDoc, UserAccess access)
         {
-            if (isAdmin)
-            {
-                return new UserResponseModel
-                {
-                    ID = userDoc.Id,
-                    CreatedAt = userDoc.CreatedAtUtc,
-                    CreatedBy = userDoc.CreatedByUserId,
-                    LastUpdatedAt = userDoc.LastUpdatedAtUtc,
-                    LastUpdatedBy = userDoc.LastUpdatedByUserId,
-
-                    EmailAddress = userDoc.EmailAddress ?? string.Empty,
-                    FullName = userDoc.FullName ?? string.Empty,
-                    LanguagePreference = userDoc.LanguagePreference ?? string.Empty,
-
-                    AdditionalProperties = AdditionalPropertyMapper.ToSubStructureDictionary(userDoc.AdditionalProperties),
-                    Files = userDoc.Files?.Select(f => $"auxlfs://localhost/user-file/{f.Id}").ToList() ?? new List<string>(),
-
-                    IsEmailVerified = userDoc.HasEmailAddressBeenVerified,
-                    AllowLogin = userDoc.AllowLogin,
-                    IsAdministrator = userDoc.IsAdministrator,
-                    IsCaseWorkerManager = userDoc.IsCaseWorkerManager,
-                    IsCaseWorker = userDoc.IsCaseWorker
-                };
-            }
+            bool canSeeContact = access.Has(UserCapabilityEnum.ViewContact);
+            bool canSeeAddress = access.Has(UserCapabilityEnum.ViewAddress);
+            bool canSeeProperties = access.Has(UserCapabilityEnum.ViewProperties);
+            bool canSeeFiles = access.Has(UserCapabilityEnum.ViewFiles);
+            bool canSeeStatus = access.Has(UserCapabilityEnum.ViewAccountStatus);
 
             return new UserResponseModel
             {
                 ID = userDoc.Id,
                 CreatedAt = userDoc.CreatedAtUtc,
-                CreatedBy = userDoc.CreatedByUserId,
-                LastUpdatedAt = null,
-                LastUpdatedBy = null,
+                CreatedBy = canSeeStatus ? userDoc.CreatedByUserId : null,
+                LastUpdatedAt = canSeeStatus ? userDoc.LastUpdatedAtUtc : null,
+                LastUpdatedBy = canSeeStatus ? userDoc.LastUpdatedByUserId : null,
 
-                EmailAddress = "[REDACTED]",
+                EmailAddress = canSeeContact ? userDoc.EmailAddress ?? string.Empty : "[REDACTED]",
                 FullName = userDoc.FullName ?? string.Empty,
-                LanguagePreference = "[REDACTED]",
+                LanguagePreference = canSeeContact ? userDoc.LanguagePreference ?? string.Empty : "[REDACTED]",
 
-                AdditionalProperties = AdditionalPropertyMapper.ToSubStructureDictionary(userDoc.AdditionalProperties),
-                Files = new List<string>(),
+                AddressLine1 = canSeeAddress ? userDoc.AddressLine1 ?? string.Empty : "[REDACTED]",
+                AddressLine2 = canSeeAddress ? userDoc.AddressLine2 ?? string.Empty : "[REDACTED]",
+                Town = canSeeAddress ? userDoc.Town ?? string.Empty : "[REDACTED]",
+                County = canSeeAddress ? userDoc.County ?? string.Empty : "[REDACTED]",
+                Postcode = canSeeAddress ? userDoc.Postcode ?? string.Empty : "[REDACTED]",
+                Country = canSeeAddress ? userDoc.Country ?? string.Empty : "[REDACTED]",
 
-                IsEmailVerified = null,
-                AllowLogin = null,
-                IsAdministrator = null,
-                IsCaseWorkerManager = null,
-                IsCaseWorker = null
+                AdditionalProperties = canSeeProperties
+                    ? AdditionalPropertyMapper.ToSubStructureDictionary(userDoc.AdditionalProperties)
+                    : new Dictionary<string, AdditionalPropertySubStructureDTO>(),
+                Files = canSeeFiles
+                    ? userDoc.Files?.Select(f => $"auxlfs://localhost/user-file/{f.Id}").ToList() ?? new List<string>()
+                    : new List<string>(),
+
+                IsEmailVerified = canSeeStatus ? userDoc.HasEmailAddressBeenVerified : null,
+                AllowLogin = canSeeStatus ? userDoc.AllowLogin : null,
+                IsAdministrator = canSeeStatus ? userDoc.IsAdministrator : null,
+                IsCaseWorkerManager = canSeeStatus ? userDoc.IsCaseWorkerManager : null,
+                IsCaseWorker = canSeeStatus ? userDoc.IsCaseWorker : null,
+                OnboardingCompletedAt = canSeeStatus ? userDoc.OnboardingCompletedAtUtc : null,
             };
         }
+
         public static CaseResponseModel CaseMapToCaseResponseModel(
             CaseEntityModel caseEntity,
+            CaseAccess access,
             IEnumerable<LogCaseModificationEventEntityModel>? caseModificationEvents = null
         )
         {
+            bool canSeeInternal = access.Has(CaseCapabilityEnum.ViewInternalDetail);
+            bool canSeeProperties = access.Has(CaseCapabilityEnum.ViewProperties);
+            bool canSeeFiles = access.Has(CaseCapabilityEnum.ViewFiles);
+            bool canSeeMessages = access.Has(CaseCapabilityEnum.ViewMessages);
+
             var timelineItems = new List<(DateTime OccurredAt, string Id, object Payload)>();
 
-            if (caseEntity.TimelineEntries != null)
+            if (canSeeInternal && caseEntity.TimelineEntries != null)
             {
                 foreach (var t in caseEntity.TimelineEntries)
                 {
@@ -149,7 +150,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
                 }
             }
 
-            if (caseModificationEvents != null)
+            if (canSeeInternal && caseModificationEvents != null)
             {
                 foreach (var e in caseModificationEvents)
                 {
@@ -159,8 +160,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
                     if (e.Action != AuditLogActionTypeEnum.Assignment && e.Action != AuditLogActionTypeEnum.Unassignment)
                         continue;
 
-                    var isWorker = e.EntityType == CaseEntityTypeEnum.Case_Worker;
-                    var isAssignment = e.Action == AuditLogActionTypeEnum.Assignment;
+                    bool isWorker = e.EntityType == CaseEntityTypeEnum.Case_Worker;
+                    bool isAssignment = e.Action == AuditLogActionTypeEnum.Assignment;
 
                     timelineItems.Add((
                         e.CreatedAtUtc,
@@ -190,55 +191,63 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
                 CreatedAt = caseEntity.CreatedAtUtc,
                 CreatedBy = caseEntity.CreatedByUserId,
                 LastUpdatedAt = caseEntity.LastUpdatedAtUtc,
-                LastUpdatedBy = caseEntity.LastUpdatedByUserId,
+                LastUpdatedBy = canSeeInternal ? caseEntity.LastUpdatedByUserId : null,
 
                 Title = caseEntity.Title,
                 Description = caseEntity.Description,
                 Status = caseEntity.Status,
-                Sensitivity = caseEntity.Sensitivity,
+                Sensitivity = canSeeInternal ? caseEntity.Sensitivity : null,
 
                 Clients = caseEntity.Clients?.Select(c => c.UserId).ToList() ?? new List<Guid>(),
                 Workers = caseEntity.Workers?.Select(w => w.UserId).ToList() ?? new List<Guid>(),
 
-                Files = caseEntity.Files?.Select(f => $"auxlfs://localhost/case-file/{f.Id}").ToList() ?? new List<string>(),
-                Messages = caseEntity.Messages?.Select(m => $"auxmsg://localhost/message/{m.Id}").ToList() ?? new List<string>(),
+                Files = canSeeFiles
+                    ? caseEntity.Files?.Select(f => $"auxlfs://localhost/case-file/{f.Id}").ToList() ?? new List<string>()
+                    : new List<string>(),
+                Messages = canSeeMessages
+                    ? caseEntity.Messages?.Select(m => $"auxmsg://localhost/message/{m.Id}").ToList() ?? new List<string>()
+                    : new List<string>(),
 
                 Referrer = null,
 
-                Todos = caseEntity.Todos?
-                    .ToDictionary(
-                        t => t.Id.ToString(),
-                        t => (object)new
-                        {
-                            id = t.Id,
-                            summary = t.Summary,
-                            description = t.Description,
-                            status = t.Status.ToString(),
-                            priority = t.Priority.ToString(),
-                            due_date = t.DueDate,
-                            assigned_to = t.AssignedToUserId,
-                            completed_at = t.CompletedAtUtc
-                        }
-                    ) ?? new Dictionary<string, object>(),
+                Todos = canSeeInternal
+                    ? caseEntity.Todos?
+                        .ToDictionary(
+                            t => t.Id.ToString(),
+                            t => (object)new
+                            {
+                                id = t.Id,
+                                summary = t.Summary,
+                                description = t.Description,
+                                status = t.Status.ToString(),
+                                priority = t.Priority.ToString(),
+                                due_date = t.DueDate,
+                                assigned_to = t.AssignedToUserId,
+                                completed_at = t.CompletedAtUtc
+                            }
+                        ) ?? new Dictionary<string, object>()
+                    : new Dictionary<string, object>(),
 
                 Timeline = timeline,
 
-                AdditionalProperties = caseEntity.AdditionalProperties?
-                    .ToDictionary(
-                        p => p.Id.ToString(),
-                        p => new AdditionalPropertySubStructureDTO
-                        {
-                            Id = p.Id,
-                            CreatedAt = p.CreatedAtUtc,
-                            CreatedBy = p.CreatedByUserId,
-                            UpdatedAt = p.LastUpdatedAtUtc,
-                            LastUpdatedBy = p.LastUpdatedByUserId,
-                            DisplayName = p.DisplayName,
-                            Content = p.Content,
-                            ContentType = p.ContentType,
-                            GroupId = p.GroupId,
-                        }
-                    ) ?? new Dictionary<string, AdditionalPropertySubStructureDTO>(),
+                AdditionalProperties = canSeeProperties
+                    ? caseEntity.AdditionalProperties?
+                        .ToDictionary(
+                            p => p.Id.ToString(),
+                            p => new AdditionalPropertySubStructureDTO
+                            {
+                                Id = p.Id,
+                                CreatedAt = p.CreatedAtUtc,
+                                CreatedBy = p.CreatedByUserId,
+                                UpdatedAt = p.LastUpdatedAtUtc,
+                                LastUpdatedBy = p.LastUpdatedByUserId,
+                                DisplayName = p.DisplayName,
+                                Content = p.Content,
+                                ContentType = p.ContentType,
+                                GroupId = p.GroupId,
+                            }
+                        ) ?? new Dictionary<string, AdditionalPropertySubStructureDTO>()
+                    : new Dictionary<string, AdditionalPropertySubStructureDTO>(),
             };
         }
 
@@ -282,70 +291,6 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        public static async Task<bool> HasUserGotConnectionToUser(AuxiliumDbContext Db, UserEntityModel yourself, UserEntityModel targetUser)
-        {
-            if (yourself.IsAdministrator)
-                return true;
-
-            if (yourself.Id == targetUser.Id)
-                return true;
-
-            if (yourself.IsCaseWorker)
-            {
-                // case workers can see clients on cases they are assigned to
-                return await Db.CaseWorkers.AnyAsync(cw =>
-                    cw.UserId == yourself.Id
-                    && (
-                        Db.CaseClients.Any(cc => cc.CaseId == cw.CaseId && cc.UserId == targetUser.Id)
-                        || Db.CaseWorkers.Any(cw2 => cw2.CaseId == cw.CaseId && cw2.UserId == targetUser.Id)
-                    )
-                );
-            }
-
-            // non-admins see users they share cases with (as co-clients or co-workers)
-            return await Db.CaseClients.AnyAsync(cc =>
-                cc.UserId == yourself.Id
-                && (
-                    Db.CaseClients.Any(cc2 => cc2.CaseId == cc.CaseId && cc2.UserId == targetUser.Id)
-                    || Db.CaseWorkers.Any(cw => cw.CaseId == cc.CaseId && cw.UserId == targetUser.Id)
-                )
-            );
-        }
-
-        public static async Task<bool> CanUserModifyUser(AuxiliumDbContext Db, UserEntityModel yourself, UserEntityModel targetUser)
-        {
-            if (yourself.IsAdministrator)
-                return true;
-
-            if (yourself.Id == targetUser.Id)
-                return true;
-
-            if (yourself.IsCaseWorker)
-            {
-                // case workers can modify clients on their assigned cases
-                return await Db.CaseWorkers.AnyAsync(cw =>
-                    cw.UserId == yourself.Id
-                    && Db.CaseClients.Any(cc => cc.CaseId == cw.CaseId && cc.UserId == targetUser.Id)
-                );
-            }
-
-            // regular users cannot modify other users
-            return false;
-        }
 
 
 

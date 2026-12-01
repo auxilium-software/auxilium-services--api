@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Mappers;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.AdditionalProperty;
@@ -36,23 +37,14 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
             _dataEnumeratorService = dataEnumeratorService;
         }
 
-        private async Task<(UserEntityModel? user, ActionResult? error)> GetUserWithAccessCheckAsync(Guid userId, string forbiddenDetail)
+        private async Task<(UserEntityModel? user, ActionResult? error)> GetUserWithAccessCheckAsync(
+            Guid userId,
+            UserCapabilityEnum capability,
+            string forbiddenDetail
+        )
         {
-            var (user, error) = await GetCurrentUserAsync();
-            if (error != null) return (null, error);
-
-            if (!user!.IsAdministrator && user.Id != userId)
-            {
-                return (null, StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel { Detail = forbiddenDetail }));
-            }
-
-            var userExists = await Db.Users.AnyAsync(u => u.Id == userId);
-            if (!userExists)
-            {
-                return (null, StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "User not found" }));
-            }
-
-            return (user, null);
+            var (user, _, error) = await RequireUserCapabilityAsync(userId, capability, forbiddenDetail);
+            return (user, error);
         }
 
         [HttpGet("{propertyId:guid}")]
@@ -63,7 +55,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
             Guid userId,
             Guid propertyId)
         {
-            var (user, error) = await GetUserWithAccessCheckAsync(userId, "You can only view your own properties");
+            var (user, error) = await GetUserWithAccessCheckAsync(userId, UserCapabilityEnum.ViewProperties, "You don't have permission to view this user's properties");
             if (error != null) return error;
 
             // includes each property's Group and its Translations
@@ -115,7 +107,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
         {
             try
             {
-                var (user, error) = await GetUserWithAccessCheckAsync(userId, "You can only modify your own properties");
+                var (user, error) = await GetUserWithAccessCheckAsync(userId, UserCapabilityEnum.ManageProperties, "You don't have permission to modify this user's properties");
                 if (error != null) return error;
 
                 var effectiveName = request.OriginalName;
@@ -185,7 +177,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
         {
             try
             {
-                var (user, error) = await GetUserWithAccessCheckAsync(userId, "You can only modify your own properties");
+                var (user, error) = await GetUserWithAccessCheckAsync(userId, UserCapabilityEnum.ManageProperties, "You don't have permission to modify this user's properties");
                 if (error != null) return error;
 
                 await _userDocService.UpdateAdditionalPropertyAsync(
@@ -225,7 +217,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
         {
             try
             {
-                var (user, error) = await GetUserWithAccessCheckAsync(userId, "You can only modify your own properties");
+                var (user, error) = await GetUserWithAccessCheckAsync(userId, UserCapabilityEnum.ManageProperties, "You don't have permission to modify this user's properties");
                 if (error != null) return error;
 
                 var propertyExists = await Db.UserAdditionalProperties
@@ -269,7 +261,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
         {
             try
             {
-                var (user, error) = await GetUserWithAccessCheckAsync(userId, "You can only modify your own properties");
+                var (user, error) = await GetUserWithAccessCheckAsync(userId, UserCapabilityEnum.ManageProperties, "You don't have permission to modify this user's properties");
                 if (error != null) return error;
 
                 // the service writes the audit log entry and saves

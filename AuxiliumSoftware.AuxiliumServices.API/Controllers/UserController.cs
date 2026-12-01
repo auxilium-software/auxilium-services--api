@@ -18,6 +18,8 @@ using AuxiliumSoftware.AuxiliumServices.Common.Utilities;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
+using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Misc;
 
 namespace AuxiliumSoftware.AuxiliumServices.API.Controllers;
 
@@ -26,6 +28,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers;
 [Tags("Users")]
 public class UserController : LoggedInControllerBase
 {
+    private const int MaxPageSize = 100;
+
     private readonly IUserDocumentService _userDocService;
     private readonly IMessageQueueProducer _messageQueue;
 
@@ -62,68 +66,48 @@ public class UserController : LoggedInControllerBase
             var (user, error) = await GetCurrentUserAsync();
             if (error != null) return error;
 
-            IQueryable<UserEntityModel> query;
+            page = Math.Max(1, page);
+            pageSize = Math.Clamp(pageSize, 1, MaxPageSize);
 
-            if (user!.IsAdministrator)
-            {
-                // admins see all users
-                query = Db.Users.Include(u => u.AdditionalProperties);
-            }
-            else
-            {
-                // non-admins see users they share cases with
-                query = Db.Users
-                    .Include(u => u.AdditionalProperties)
-                    .Where(u =>
-                        // users they're a client with
-                        Db.CaseClients.Any(
-                            cc => cc.UserId == user.Id
-                            && Db.CaseClients.Any(
-                                cc2 => cc2.CaseId == cc.CaseId
-                                && cc2.UserId == u.Id
-                            )
-                        )
-                        // -OR- users they're a worker with
-                        || Db.CaseWorkers.Any(
-                            cw => cw.UserId == user.Id
-                            && Db.CaseWorkers.Any(
-                                cw2 => cw2.CaseId == cw.CaseId
-                                && cw2.UserId == u.Id
-                            )
-                        )
-                        // -OR- themselves
-                        || u.Id == user.Id
-                    )
-                    .Distinct();
-            }
+            var query = AccessPolicy.WhereViewerHas(
+                Db.Users.AsQueryable(),
+                user!,
+                UserCapabilityEnum.ViewBasic
+            );
 
-            // apply search filter
             if (!string.IsNullOrEmpty(search))
             {
+                var canSearchEmail = AccessPolicy.HasGlobalUserCapability(user!, UserCapabilityEnum.ViewContact);
+
                 query = query.Where(u =>
                     (u.FullName != null && u.FullName.Contains(search))
-                    || u.EmailAddress.Contains(search)
+                    || (canSearchEmail && u.EmailAddress.Contains(search))
                 );
             }
 
-            // apply sorting
+            if (string.Equals(sortBy, "email", StringComparison.OrdinalIgnoreCase)
+                && !AccessPolicy.HasGlobalUserCapability(user!, UserCapabilityEnum.ViewContact))
+            {
+                sortBy = "fullName";
+            }
+
             query = ControllerUtilities.ApplySortingForUsers(query, sortBy, sortOrder);
 
             var total = await query.CountAsync();
             var totalPages = (int)Math.Ceiling(total / (double)pageSize);
 
             var users = await query
+                .Include(u => u.AdditionalProperties)
+                .Include(u => u.Files)
+                .AsSplitQuery()
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
                 .ToListAsync();
 
-            // build response models
-            var userResponses = new List<UserResponseModel>();
-
-            foreach (var userDoc in users)
-            {
-                userResponses.Add(ControllerUtilities.UserMapToUserResponseModel(userDoc, user.IsAdministrator));
-            }
+            var accessByUser = await AccessPolicy.GetUserAccessManyAsync(user!, users.Select(u => u.Id));
+            var userResponses = users
+                .Select(u => ControllerUtilities.UserMapToUserResponseModel(u, accessByUser[u.Id]))
+                .ToList();
 
             var response = new PaginatedUsersResponseModel
             {
@@ -339,7 +323,8 @@ public class UserController : LoggedInControllerBase
                 userId, newUser.EmailAddress, user.Id
             );
 
-            return StatusCode(StatusCodes.Status201Created, ControllerUtilities.UserMapToUserResponseModel(newUser, true));
+            var newUserAccess = await AccessPolicy.GetUserAccessAsync(user, newUser.Id) ?? UserAccess.None;
+            return StatusCode(StatusCodes.Status201Created, ControllerUtilities.UserMapToUserResponseModel(newUser, newUserAccess));
         }
         catch (Exception ex)
         {
