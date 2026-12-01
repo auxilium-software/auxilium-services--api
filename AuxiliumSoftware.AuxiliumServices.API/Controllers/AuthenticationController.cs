@@ -97,6 +97,14 @@ public class AuthenticationController : ControllerBase
             string? clientIp = HttpContext.Connection.RemoteIpAddress?.ToString();
             await _captchaService.VerifyRecaptchaAsync(request.RecaptchaToken, clientIp);
 
+            if (request.DataProcessingConsent != Common.WellKnownUserAdditionalProperties.DataProcessingConsentGiven)
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                {
+                    Detail = "Data processing consent is required to register"
+                });
+            }
+
             if (!DateOnly.TryParse(request.DateOfBirth, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dateOfBirth))
             {
                 return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
@@ -183,6 +191,9 @@ public class AuthenticationController : ControllerBase
                     (Common.WellKnownUserAdditionalProperties.Gender, request.Gender),
                     (Common.WellKnownUserAdditionalProperties.DateOfBirth, dateOfBirth.ToString(Common.WellKnownUserAdditionalProperties.DateFormat, CultureInfo.InvariantCulture)),
                     (Common.WellKnownUserAdditionalProperties.HowDidYouFindOutAboutOurService, request.HowDidYouFindOutAboutOurService),
+                    (Common.WellKnownUserAdditionalProperties.EthnicGroup, request.EthnicGroup),
+                    (Common.WellKnownUserAdditionalProperties.OnBehalfOf, request.OnBehalfOf),
+                    (Common.WellKnownUserAdditionalProperties.DataProcessingConsent, request.DataProcessingConsent),
                 };
 
                 var canonicalNames = signUpDetails.Select(d => d.CanonicalName).ToList();

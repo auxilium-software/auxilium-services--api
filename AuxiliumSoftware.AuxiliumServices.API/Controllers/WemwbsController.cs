@@ -1,5 +1,6 @@
 ﻿using System.Linq.Expressions;
 using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+using AuxiliumSoftware.AuxiliumServices.API.Common.Utilities;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.WEMWBS;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework;
@@ -148,42 +149,22 @@ public class WEMWBSController : LoggedInControllerBase
             var (user, error) = await GetCurrentUserAsync();
             if (error != null) return error;
 
-            var scores = new[]
-            {
-                request.Responses.OptimismScore,
-                request.Responses.UsefulnessScore,
-                request.Responses.RelaxedScore,
-                request.Responses.InterestedInPeopleScore,
-                request.Responses.SpareEnergyScore,
-                request.Responses.ProblemHandlingScore,
-                request.Responses.ClearThoughtScore,
-                request.Responses.FeelingGoodSelfScore,
-                request.Responses.FeelingCloseToPeopleScore,
-                request.Responses.ConfidenceScore,
-                request.Responses.MakingUpOwnMindScore,
-                request.Responses.FeelingLovedScore,
-                request.Responses.InterestedInNewThingsScore,
-                request.Responses.FeelingCheerfulScore
-            };
-
-            if (scores.Any(s => s is < 1 or > 5))
+            var assessment = WemwbsAssessmentUtilities.TryBuildAssessment(
+                request.Responses,
+                subjectUserId: request.SubjectUserId,
+                createdByUserId: user!.Id,
+                out var validationError
+            );
+            if (assessment == null)
             {
                 return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
                 {
-                    Detail = "All scores must be between 1 and 5"
-                });
-            }
-
-            if (request.SubjectUserId == Guid.Empty)
-            {
-                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
-                {
-                    Detail = "A subject user must be specified"
+                    Detail = validationError!
                 });
             }
 
             // self-submission is always fine; naming a different subject is privileged
-            if (request.SubjectUserId != user!.Id)
+            if (request.SubjectUserId != user.Id)
             {
                 if (!user.IsAdministrator)
                 {
@@ -202,28 +183,6 @@ public class WEMWBSController : LoggedInControllerBase
                     });
                 }
             }
-
-            var assessment = new WemwbsAssessmentEntityModel
-            {
-                Id = Guid.NewGuid(),
-                CreatedAtUtc = DateTime.UtcNow,
-                CreatedByUserId = user!.Id,
-                UserId = request.SubjectUserId,
-                OptimismScore = request.Responses.OptimismScore,
-                UsefulnessScore = request.Responses.UsefulnessScore,
-                RelaxedScore = request.Responses.RelaxedScore,
-                InterestedInPeopleScore = request.Responses.InterestedInPeopleScore,
-                SpareEnergyScore = request.Responses.SpareEnergyScore,
-                ProblemHandlingScore = request.Responses.ProblemHandlingScore,
-                ClearThoughtScore = request.Responses.ClearThoughtScore,
-                FeelingGoodSelfScore = request.Responses.FeelingGoodSelfScore,
-                FeelingCloseToPeopleScore = request.Responses.FeelingCloseToPeopleScore,
-                ConfidenceScore = request.Responses.ConfidenceScore,
-                MakingUpOwnMindScore = request.Responses.MakingUpOwnMindScore,
-                FeelingLovedScore = request.Responses.FeelingLovedScore,
-                InterestedInNewThingsScore = request.Responses.InterestedInNewThingsScore,
-                FeelingCheerfulScore = request.Responses.FeelingCheerfulScore
-            };
 
             Db.UserWemwbsAssessments.Add(assessment);
             await Db.SaveChangesAsync();
@@ -357,7 +316,7 @@ public class WEMWBSController : LoggedInControllerBase
 
             // statistics over assessments ABOUT me (subject), not ones I authored
             var assessments = await Db.UserWemwbsAssessments
-                .Where(w => w.UserId == user!.Id)
+                .Where(w => w.UserId == user.Id)
                 .OrderBy(w => w.CreatedAtUtc)
                 .ToListAsync();
 

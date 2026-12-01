@@ -113,7 +113,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
                 FullName = userDoc.FullName ?? string.Empty,
                 LanguagePreference = "[REDACTED]",
 
-                AdditionalProperties = new Dictionary<string, AdditionalPropertySubStructureDTO>(),
+                AdditionalProperties = AdditionalPropertyMapper.ToSubStructureDictionary(userDoc.AdditionalProperties),
                 Files = new List<string>(),
 
                 IsEmailVerified = null,

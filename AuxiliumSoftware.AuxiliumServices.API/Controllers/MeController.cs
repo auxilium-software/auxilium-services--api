@@ -1,4 +1,5 @@
 ﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+using AuxiliumSoftware.AuxiliumServices.API.Common.Utilities;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.Me;
 using AuxiliumSoftware.AuxiliumServices.API.Models.User;
@@ -22,6 +23,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers;
 public class MeController : LoggedInControllerBase
 {
     private readonly IUserDocumentService _userDocService;
+    private readonly ICaseDocumentService _caseDocService;
     private readonly IPasswordService _passwordService;
 
     public MeController(
@@ -33,11 +35,13 @@ public class MeController : LoggedInControllerBase
         ITotpService totpService,
 
         IUserDocumentService userDocService,
+        ICaseDocumentService caseDocService,
         IPasswordService passwordService
         )
         : base(systemSettingsService, configuration, db, waf, logger, totpService)
     {
         _userDocService = userDocService;
+        _caseDocService = caseDocService;
         _passwordService = passwordService;
     }
 
@@ -81,6 +85,7 @@ public class MeController : LoggedInControllerBase
                 IsCaseWorker = userDoc.IsCaseWorker,
                 AllowLogin = userDoc.AllowLogin,
                 IsEmailVerified = userDoc.HasEmailAddressBeenVerified,
+                OnboardingCompletedAt = userDoc.OnboardingCompletedAtUtc,
 
                 FullName = userDoc.FullName ?? string.Empty,
                 LanguagePreference = userDoc.LanguagePreference ?? string.Empty,
@@ -261,5 +266,135 @@ public class MeController : LoggedInControllerBase
             });
         }
     }
-}
 
+    [HttpPost("onboarding")]
+    [ProducesResponseType(typeof(SuccessResponseModel), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<SuccessResponseModel>> CompleteOnboarding(
+        [FromBody] OnboardingCompletionRequestModel request
+    )
+    {
+        try
+        {
+            var (user, error) = await GetCurrentUserAsync();
+            if (error != null) return error;
+
+            var userDoc = await Db.Users.FirstOrDefaultAsync(u => u.Id == user!.Id);
+            if (userDoc == null)
+            {
+                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "User not found" });
+            }
+
+            if (userDoc.OnboardingCompletedAtUtc != null)
+            {
+                return StatusCode(StatusCodes.Status409Conflict, new FailureResponseModel
+                {
+                    Detail = "Onboarding has already been completed"
+                });
+            }
+
+            if (request.CaseProperties.Count > 0)
+            {
+                if (request.CaseId == null)
+                {
+                    return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                    {
+                        Detail = "A case ID is needed to save case properties"
+                    });
+                }
+
+                var isClientOnCase = await Db.CaseClients.AnyAsync(c => c.CaseId == request.CaseId && c.UserId == userDoc.Id);
+                if (!isClientOnCase)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
+                    {
+                        Detail = "You can only add details to your own case"
+                    });
+                }
+            }
+
+            WemwbsAssessmentEntityModel? assessment = null;
+            if (request.WemwbsResponses != null)
+            {
+                assessment = WemwbsAssessmentUtilities.TryBuildAssessment(
+                    request.WemwbsResponses,
+                    subjectUserId: userDoc.Id,
+                    createdByUserId: userDoc.Id,
+                    out var validationError
+                );
+                if (assessment == null)
+                {
+                    return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel { Detail = validationError! });
+                }
+            }
+
+            var userPropertyIds = await _userDocService.AddAdditionalPropertiesAsync(
+                user!,
+                userDoc.Id,
+                request.UserProperties.Select(p => p.ToDTO()).ToList()
+            );
+
+            var casePropertyIds = new List<Guid>();
+            if (request.CaseProperties.Count > 0)
+            {
+                casePropertyIds = await _caseDocService.AddAdditionalPropertiesAsync(
+                    user!,
+                    request.CaseId!.Value,
+                    request.CaseProperties.Select(p => p.ToDTO()).ToList()
+                );
+            }
+
+            if (assessment != null)
+            {
+                Db.UserWemwbsAssessments.Add(assessment);
+            }
+
+            var now = DateTime.UtcNow;
+            userDoc.OnboardingCompletedAtUtc = now;
+            userDoc.LastUpdatedAtUtc = now;
+            userDoc.LastUpdatedByUserId = userDoc.Id;
+
+            await _userDocService.WriteToAuditLog(
+                actorUserId: userDoc.Id,
+                targetUserId: userDoc.Id,
+                actionType: AuditLogActionTypeEnum.Modification,
+                entityType: UserEntityTypeEnum.User,
+                entityId: userDoc.Id,
+                propertyName: "onboarding_completed_at_utc",
+                oldValue: null,
+                newValue: now.ToString("O")
+            );
+
+            await Db.SaveChangesAsync();
+
+            this.Logger.LogInformation(
+                "User {UserId} completed onboarding ({UserPropertyCount} user properties, {CasePropertyCount} case properties, wellbeing assessment: {HasAssessment})",
+                userDoc.Id, userPropertyIds.Count, casePropertyIds.Count, assessment != null
+            );
+
+            return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return StatusCode(StatusCodes.Status409Conflict, new FailureResponseModel
+            {
+                Detail = "Onboarding has already been completed"
+            });
+        }
+        catch (KeyNotFoundException)
+        {
+            return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel { Detail = "Additional property group not found" });
+        }
+        catch (Exception ex)
+        {
+            this.Logger.LogError(ex, "Failed to complete onboarding");
+            return StatusCode(StatusCodes.Status500InternalServerError, new FailureResponseModel
+            {
+                Detail = "Failed to save your details"
+            });
+        }
+    }
+}

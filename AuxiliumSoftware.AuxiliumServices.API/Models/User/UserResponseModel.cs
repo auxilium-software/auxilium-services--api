@@ -74,5 +74,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.User
         [Required]
         [JsonPropertyName("isEmailVerified")]
         public required bool? IsEmailVerified { get; set; }
+        [JsonPropertyName("onboardingCompletedAt")]
+        public DateTime? OnboardingCompletedAt { get; set; }
     }
 }
