@@ -95,6 +95,9 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
                 FullName = userDoc.FullName ?? string.Empty,
                 LanguagePreference = canSeeContact ? userDoc.LanguagePreference ?? string.Empty : "[REDACTED]",
 
+                TelephoneNumber = canSeeContact ? userDoc.TelephoneNumber ?? string.Empty : "[REDACTED]",
+                DateOfBirth = canSeeContact ? userDoc.DateOfBirth : null,
+
                 AddressLine1 = canSeeAddress ? userDoc.AddressLine1 ?? string.Empty : "[REDACTED]",
                 AddressLine2 = canSeeAddress ? userDoc.AddressLine2 ?? string.Empty : "[REDACTED]",
                 Town = canSeeAddress ? userDoc.Town ?? string.Empty : "[REDACTED]",

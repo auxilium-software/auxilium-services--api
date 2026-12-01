@@ -105,11 +105,11 @@ public class AuthenticationController : ControllerBase
                 });
             }
 
-            if (!DateOnly.TryParse(request.DateOfBirth, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dateOfBirth))
+            if (!Common.Utilities.UserDetailsUtilities.TryParseDateOfBirth(request.DateOfBirth, out var dateOfBirth, out var dateOfBirthError))
             {
                 return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
                 {
-                    Detail = "Date of birth is not a valid date"
+                    Detail = dateOfBirthError!
                 });
             }
 
@@ -144,6 +144,14 @@ public class AuthenticationController : ControllerBase
                     PasswordHash = passwordHash,
                     FullName = request.FullName,
                     LanguagePreference = request.LanguagePreference,
+                    TelephoneNumber = Common.Utilities.UserDetailsUtilities.NormaliseText(request.TelephoneNumber),
+                    DateOfBirth = dateOfBirth,
+                    AddressLine1 = Common.Utilities.UserDetailsUtilities.NormaliseText(request.AddressLine1),
+                    AddressLine2 = Common.Utilities.UserDetailsUtilities.NormaliseText(request.AddressLine2),
+                    Town = Common.Utilities.UserDetailsUtilities.NormaliseText(request.Town),
+                    County = Common.Utilities.UserDetailsUtilities.NormaliseText(request.County),
+                    Postcode = Common.Utilities.UserDetailsUtilities.NormalisePostcode(request.Postcode),
+                    Country = Common.Utilities.UserDetailsUtilities.NormaliseText(request.Country),
                     IsAdministrator = false,
                     IsCaseWorker = false,
                     IsCaseWorkerManager = false,
@@ -186,10 +194,7 @@ public class AuthenticationController : ControllerBase
 
                 var signUpDetails = new (string CanonicalName, string? Content)[]
                 {
-                    (Common.WellKnownUserAdditionalProperties.FullAddress, request.FullAddress),
-                    (Common.WellKnownUserAdditionalProperties.TelephoneNumber, request.TelephoneNumber),
                     (Common.WellKnownUserAdditionalProperties.Gender, request.Gender),
-                    (Common.WellKnownUserAdditionalProperties.DateOfBirth, dateOfBirth.ToString(Common.WellKnownUserAdditionalProperties.DateFormat, CultureInfo.InvariantCulture)),
                     (Common.WellKnownUserAdditionalProperties.HowDidYouFindOutAboutOurService, request.HowDidYouFindOutAboutOurService),
                     (Common.WellKnownUserAdditionalProperties.EthnicGroup, request.EthnicGroup),
                     (Common.WellKnownUserAdditionalProperties.OnBehalfOf, request.OnBehalfOf),

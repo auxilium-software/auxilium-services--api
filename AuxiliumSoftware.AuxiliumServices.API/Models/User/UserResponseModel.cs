@@ -46,6 +46,18 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.User
 
 
         [Required]
+        [JsonPropertyName("telephoneNumber")]
+        public required string TelephoneNumber { get; set; }
+
+        /// <summary>
+        /// ISO 8601 date (yyyy-MM-dd), or null if unknown or not visible to the viewer.
+        /// </summary>
+        [JsonPropertyName("dateOfBirth")]
+        public required DateOnly? DateOfBirth { get; set; }
+
+
+
+        [Required]
         [JsonPropertyName("addressLine1")]
         public required string AddressLine1 { get; set; }
 

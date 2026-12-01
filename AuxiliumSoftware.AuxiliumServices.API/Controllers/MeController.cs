@@ -87,6 +87,9 @@ public class MeController : LoggedInControllerBase
                 IsEmailVerified = userDoc.HasEmailAddressBeenVerified,
                 OnboardingCompletedAt = userDoc.OnboardingCompletedAtUtc,
 
+                TelephoneNumber = userDoc.TelephoneNumber ?? string.Empty,
+                DateOfBirth = userDoc.DateOfBirth,
+
                 AddressLine1 = userDoc.AddressLine1 ?? string.Empty,
                 AddressLine2 = userDoc.AddressLine2 ?? string.Empty,
                 Town = userDoc.Town ?? string.Empty,
@@ -133,18 +136,17 @@ public class MeController : LoggedInControllerBase
             }
 
             // update fields if provided
-            if (request.FullName != null)
-                userDoc.FullName = request.FullName;
+            var (changedFields, validationError) = await UserDetailsUtilities.ApplyDetailsAsync(userDoc, request, user!.Id, _userDocService);
+            if (validationError != null)
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel { Detail = validationError });
+            }
 
-            if (request.LanguagePreference != null)
-                userDoc.LanguagePreference = request.LanguagePreference;
-
-            userDoc.LastUpdatedAtUtc = DateTime.UtcNow;
-            userDoc.LastUpdatedByUserId = user!.Id;
-
-            await Db.SaveChangesAsync();
-
-            this.Logger.LogInformation("User {UserId} updated their profile", user.Id);
+            if (changedFields.Count > 0)
+            {
+                await Db.SaveChangesAsync();
+                this.Logger.LogInformation("User {UserId} updated their profile ({ChangedFields})", user.Id, string.Join(", ", changedFields));
+            }
 
             return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());
         }

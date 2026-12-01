@@ -1,16 +1,8 @@
-﻿using System.ComponentModel.DataAnnotations;
-
-namespace AuxiliumSoftware.AuxiliumServices.API.Models.User
+﻿namespace AuxiliumSoftware.AuxiliumServices.API.Models.User
 {
-    public class UpdateUserRequestModel
+    public class UpdateUserRequestModel : UserDetailsUpdateRequestModelBase
     {
-        public string? FullName { get; set; }
-
-
         // [EmailAddress(ErrorMessage = "Invalid email address")]
         // public string? EmailAddress { get; set; }
-
-
-        public string? LanguagePreference { get; set; }
     }
 }

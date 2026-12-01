@@ -1,14 +1,8 @@
-﻿using System.Text.Json.Serialization;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Models.User;
 
 namespace AuxiliumSoftware.AuxiliumServices.API.Models.Me
 {
-    public class ProfileUpdateRequestModel
+    public class ProfileUpdateRequestModel : UserDetailsUpdateRequestModelBase
     {
-        [JsonPropertyName("fullName")]
-        public string? FullName { get; set; }
-
-
-        [JsonPropertyName("languagePreference")]
-        public string? LanguagePreference { get; set; }
     }
 }

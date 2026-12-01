@@ -129,9 +129,10 @@ public class SingleUserController : LoggedInControllerBase
             }
 
             // apply changes only for fields that were provided
-            if (request.FullName != null && request.FullName != userDoc.FullName)
+            var (changedFields, validationError) = await UserDetailsUtilities.ApplyDetailsAsync(userDoc, request, user!.Id, _userDocService);
+            if (validationError != null)
             {
-                userDoc.FullName = request.FullName;
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel { Detail = validationError });
             }
 
             /*
@@ -156,18 +157,15 @@ public class SingleUserController : LoggedInControllerBase
             }
             */
 
-            if (request.LanguagePreference != null && request.LanguagePreference != userDoc.LanguagePreference)
-                userDoc.LanguagePreference = request.LanguagePreference;
+            if (changedFields.Count > 0)
+            {
+                await Db.SaveChangesAsync();
 
-            userDoc.LastUpdatedAtUtc = DateTime.UtcNow;
-            userDoc.LastUpdatedByUserId = user!.Id;
-
-            await Db.SaveChangesAsync();
-
-            Logger.LogInformation(
-                "User {UserId} updated by user {ActorId}",
-                userId, user.Id
-            );
+                Logger.LogInformation(
+                    "User {UserId} updated by user {ActorId} ({ChangedFields})",
+                    userId, user.Id, string.Join(", ", changedFields)
+                );
+            }
 
             var response = ControllerUtilities.UserMapToUserResponseModel(userDoc, access!);
             await ControllerUtilities.EnrichEnumPropertiesAsync(response.AdditionalProperties, _dataEnumeratorService, user.LanguagePreference);

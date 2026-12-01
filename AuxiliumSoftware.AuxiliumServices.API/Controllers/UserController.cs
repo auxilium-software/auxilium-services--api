@@ -77,11 +77,17 @@ public class UserController : LoggedInControllerBase
 
             if (!string.IsNullOrEmpty(search))
             {
-                var canSearchEmail = AccessPolicy.HasGlobalUserCapability(user!, UserCapabilityEnum.ViewContact);
+                var canSearchContact = AccessPolicy.HasGlobalUserCapability(user!, UserCapabilityEnum.ViewContact);
+                var canSearchAddress = AccessPolicy.HasGlobalUserCapability(user!, UserCapabilityEnum.ViewAddress);
+
+                // postcodes are stored normalised (upper case, single spaces), so match on the same shape
+                var postcodeSearch = UserDetailsUtilities.NormalisePostcode(search) ?? search;
 
                 query = query.Where(u =>
                     (u.FullName != null && u.FullName.Contains(search))
-                    || (canSearchEmail && u.EmailAddress.Contains(search))
+                    || (canSearchContact && u.EmailAddress != null && u.EmailAddress.Contains(search))
+                    || (canSearchContact && u.TelephoneNumber != null && u.TelephoneNumber.Contains(search))
+                    || (canSearchAddress && u.Postcode != null && u.Postcode.Contains(postcodeSearch))
                 );
             }
 
