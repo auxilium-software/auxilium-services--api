@@ -14,7 +14,9 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators
 
         ViewAccountStatus,
 
-        EditProfile,
+        EditDetails,
+
+        EditPreferences,
 
         ManageProperties,
 

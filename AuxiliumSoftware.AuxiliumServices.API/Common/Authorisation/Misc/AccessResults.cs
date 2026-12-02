@@ -33,6 +33,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Misc
         }
 
         public bool Has(UserCapabilityEnum capability) => Capabilities.Contains(capability);
+        public bool HasAll(IEnumerable<UserCapabilityEnum> capabilities) => capabilities.All(Capabilities.Contains);
         public bool Is(UserRelationshipEnum relationship) => Relationships.Contains(relationship);
     }
 }

@@ -1,4 +1,5 @@
-﻿using System.Text.Json.Serialization;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using System.Text.Json.Serialization;
 
 namespace AuxiliumSoftware.AuxiliumServices.API.Models.User
 {
@@ -40,5 +41,28 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.User
 
         [JsonPropertyName("country")]
         public string? Country { get; set; }
+
+
+
+        public IReadOnlySet<UserCapabilityEnum> RequiredCapabilities()
+        {
+            var required = new HashSet<UserCapabilityEnum>();
+
+            if (LanguagePreference != null)
+                required.Add(UserCapabilityEnum.EditPreferences);
+
+            if (FullName != null
+                || TelephoneNumber != null
+                || DateOfBirth != null
+                || AddressLine1 != null
+                || AddressLine2 != null
+                || Town != null
+                || County != null
+                || Postcode != null
+                || Country != null)
+                required.Add(UserCapabilityEnum.EditDetails);
+
+            return required;
+        }
     }
 }

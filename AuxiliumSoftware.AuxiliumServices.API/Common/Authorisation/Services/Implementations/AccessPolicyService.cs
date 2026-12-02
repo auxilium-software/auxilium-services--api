@@ -184,7 +184,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Services.Im
             {
                 var relationships = new HashSet<UserRelationshipEnum>();
 
-                if (targetId == viewerId) relationships.Add(UserRelationshipEnum.Self);
+                if (targetId == viewerId) relationships.Add(isStaff ? UserRelationshipEnum.Self : UserRelationshipEnum.SelfClient);
                 if (viewer.IsAdministrator) relationships.Add(UserRelationshipEnum.Administrator);
                 if (viewer.IsCaseWorkerManager) relationships.Add(UserRelationshipEnum.CaseWorkerManager);
                 if (workerOfClient.Contains(targetId)) relationships.Add(UserRelationshipEnum.WorkerOfClient);
@@ -210,7 +210,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Services.Im
             var viewerId = viewer.Id;
             var isStaff = IsStaff(viewer);
 
-            var viaSelf = _policy.Grants(UserRelationshipEnum.Self, capability);
+            var viaSelf = _policy.Grants(isStaff ? UserRelationshipEnum.Self : UserRelationshipEnum.SelfClient, capability);
             var viaWorkerOfClient = isStaff && _policy.Grants(UserRelationshipEnum.WorkerOfClient, capability);
             var viaCoWorker = isStaff && _policy.Grants(UserRelationshipEnum.CoWorker, capability);
             var viaClientOfWorker = _policy.Grants(UserRelationshipEnum.ClientOfWorker, capability);

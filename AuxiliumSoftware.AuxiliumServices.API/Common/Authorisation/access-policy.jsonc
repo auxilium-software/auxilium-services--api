@@ -93,8 +93,20 @@
         "ViewProperties",
         "ViewFiles",
         "ViewAccountStatus",
-        "EditProfile",
+        "EditDetails",
+        "EditPreferences",
         "ManageProperties",
+        "UploadFiles",
+        "DeleteFiles"
+      ],
+      "SelfClient": [
+        "ViewBasic",
+        "ViewContact",
+        "ViewAddress",
+        "ViewProperties",
+        "ViewFiles",
+        "ViewAccountStatus",
+        "EditPreferences",
         "UploadFiles",
         "DeleteFiles"
       ],
@@ -105,7 +117,8 @@
         "ViewProperties",
         "ViewFiles",
         "ViewAccountStatus",
-        "EditProfile",
+        "EditDetails",
+        "EditPreferences",
         "ManageProperties",
         "UploadFiles",
         "DeleteFiles"
@@ -122,7 +135,8 @@
         "ViewAddress",
         "ViewProperties",
         "ViewFiles",
-        "EditProfile",
+        "EditDetails",
+        "EditPreferences",
         "ManageProperties",
         "UploadFiles"
       ],

@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Common.Utilities;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.Me;
@@ -120,6 +121,7 @@ public class MeController : LoggedInControllerBase
     [ProducesResponseType(typeof(SuccessResponseModel), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<SuccessResponseModel>> UpdateMyProfile(
         [FromBody] ProfileUpdateRequestModel request)
@@ -129,7 +131,18 @@ public class MeController : LoggedInControllerBase
             var (user, error) = await GetCurrentUserAsync();
             if (error != null) return error;
 
-            var userDoc = await Db.Users.FirstOrDefaultAsync(u => u.Id == user!.Id);
+            // editing yourself goes through the same policy as editing anyone else:
+            // standard clients (SelfClient) may change preferences but not their registration/onboarding details
+            var access = await AccessPolicy.GetUserAccessAsync(user!, user!.Id);
+            if (access == null || !access.HasAll(request.RequiredCapabilities()))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
+                {
+                    Detail = "Your details can't be changed here. Please contact your case worker to update them."
+                });
+            }
+
+            var userDoc = await Db.Users.FirstOrDefaultAsync(u => u.Id == user.Id);
             if (userDoc == null)
             {
                 return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "User not found" });

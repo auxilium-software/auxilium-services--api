@@ -4,6 +4,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators
     {
         Self,
 
+        SelfClient,
+
         Administrator,
 
         CaseWorkerManager,

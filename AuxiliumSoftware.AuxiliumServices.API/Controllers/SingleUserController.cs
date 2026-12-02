@@ -110,10 +110,16 @@ public class SingleUserController : LoggedInControllerBase
         {
             var (user, access, error) = await RequireUserCapabilityAsync(
                 userId,
-                UserCapabilityEnum.EditProfile,
+                UserCapabilityEnum.ViewBasic,
                 "You may not modify this user."
             );
             if (error != null) return error;
+
+            // each field needs its own capability (details vs preferences)
+            if (!access!.HasAll(request.RequiredCapabilities()))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel { Detail = "You may not modify these details for this user." });
+            }
 
             var totpError = await RequireTotpAsync(user!.Id);
             if (totpError != null) return totpError;
