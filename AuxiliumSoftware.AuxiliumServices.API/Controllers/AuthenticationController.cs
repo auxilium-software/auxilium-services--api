@@ -356,9 +356,17 @@ public class AuthenticationController : ControllerBase
                     });
                 }
 
-                passwordValid = _passwordService.VerifyPassword(request.RawPassword, user.PasswordHash);
+                var aux1PreHashed = Convert.ToBase64String(
+                    System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(request.RawPassword))
+                );
 
-                if (passwordValid)
+                passwordValid = _passwordService.VerifyPassword(aux1PreHashed, user.PasswordHash);
+
+                if (!passwordValid)
+                {
+                    _logger.LogWarning("Legacy BCrypt verification failed for user {UserId}", user.Id);
+                }
+                else
                 {
                     user.PasswordHash = _passwordService.HashPassword(normalised);
                     user.LastUpdatedAtUtc = DateTime.UtcNow;
