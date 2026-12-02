@@ -337,6 +337,12 @@ public class AuthenticationController : ControllerBase
                     CreatedAtUtc = DateTime.UtcNow,
                     CreatedByUserId = user.Id,
                 });
+                await this._wafService.RecordFailedLoginAsync(
+                    ipAddress: HttpContext.Connection.RemoteIpAddress,
+                    attemptedEmail: request.EmailAddress,
+                    user: user,
+                    failureReason: LoginAttemptFailureReasonEnum.Auxilium1BCryptMigration
+                );
                 await _db.SaveChangesAsync();
 
                 var portalBaseUrl = await _systemSettings.GetStringAsync(
