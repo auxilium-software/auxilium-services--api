@@ -296,7 +296,11 @@ public class AuthenticationController : ControllerBase
             }
 
             var clientIp = HttpContext.Connection.RemoteIpAddress?.ToString();
-            await _captchaService.VerifyRecaptchaAsync(request.RecaptchaToken, clientIp);
+            var captchaPassed = await _captchaService.VerifyRecaptchaAsync(request.RecaptchaToken, clientIp);
+            if (!captchaPassed)
+            {
+                _logger.LogWarning("Login: reCAPTCHA verification failed - NOT enforced (IP {ClientIp})", clientIp);
+            }
 
             var strategy = _db.Database.CreateExecutionStrategy();
             UserLoginResponseModel? response = null;
@@ -305,6 +309,7 @@ public class AuthenticationController : ControllerBase
 
             if (user == null)
             {
+                _logger.LogWarning("Login failed: no user with the supplied email address (IP {ClientIp})", clientIp);
                 await this._wafService.RecordFailedLoginAsync(
                     ipAddress: HttpContext.Connection.RemoteIpAddress,
                     attemptedEmail: request.EmailAddress,
@@ -317,59 +322,60 @@ public class AuthenticationController : ControllerBase
                 });
             }
 
-            var normalised = this._passwordService.NormalisePassword(request.RawPassword, request.PasswordSha512);
-
-            // Legacy BCrypt account - can't verify without raw password.
-            // Trigger an email-based reset instead.
-            if (user.PasswordHash.StartsWith("$2a$") ||
-                user.PasswordHash.StartsWith("$2b$") ||
-                user.PasswordHash.StartsWith("$2y$"))
+            if (string.IsNullOrEmpty(user.PasswordHash))
             {
-                var (rawToken, tokenHash) = _passwordService.GeneratePasswordSetToken();
-
-                _db.UserPasswordSetTokens.Add(new PasswordSetTokenEntityModel
-                {
-                    Id = UUIDUtilities.GenerateV5(DatabaseObjectTypeEnum.User_PasswordSetToken),
-                    UserId = user.Id,
-                    TokenHash = tokenHash,
-                    Reason = PasswordSetTokenReasonEnum.Auxilium1BCryptMigration,
-                    ExpiresAtUtc = DateTime.UtcNow.AddHours(24),
-                    CreatedAtUtc = DateTime.UtcNow,
-                    CreatedByUserId = user.Id,
-                });
+                _logger.LogWarning("Login failed: user {UserId} has no password set", user.Id);
                 await this._wafService.RecordFailedLoginAsync(
                     ipAddress: HttpContext.Connection.RemoteIpAddress,
                     attemptedEmail: request.EmailAddress,
                     user: user,
-                    failureReason: LoginAttemptFailureReasonEnum.Auxilium1BCryptMigration
+                    failureReason: LoginAttemptFailureReasonEnum.InvalidPassword
                 );
-                await _db.SaveChangesAsync();
-
-                var portalBaseUrl = await _systemSettings.GetStringAsync(
-                    SystemSettingKeyEnum.Instance_Navigation_PortalBaseUrl
-                );
-
-                await _messageQueueProducer.PublishAsync(new EmailQueueMessage
-                {
-                    TargetUserId = user.Id,
-                    Subject = "Action required: please reset your password",
-                    TemplateName = "PasswordMigrationRequired",
-                    Priority = EmailPriorityEnum.High,
-                    TemplateData = new Dictionary<string, string>
-                    {
-                        ["set_password_link"] = $"{portalBaseUrl}/set-initial-password?token={Uri.EscapeDataString(rawToken)}"
-                    }
-                });
-
-                // Return 401 with a distinct detail string the frontend can key off
                 return StatusCode(StatusCodes.Status401Unauthorized, new FailureResponseModel
                 {
-                    Detail = "PasswordResetRequired"
+                    Detail = "Invalid credentials"
                 });
             }
 
-            if (!_passwordService.VerifyPassword(normalised, user.PasswordHash))
+            var normalised = this._passwordService.NormalisePassword(request.RawPassword, request.PasswordSha512);
+
+            var isLegacyBCrypt =
+                user.PasswordHash.StartsWith("$2a$") ||
+                user.PasswordHash.StartsWith("$2b$") ||
+                user.PasswordHash.StartsWith("$2y$");
+
+            bool passwordValid;
+            if (isLegacyBCrypt)
             {
+                if (string.IsNullOrEmpty(request.RawPassword))
+                {
+                    _logger.LogWarning("Login failed: user {UserId} has a legacy BCrypt hash but no raw password was supplied", user.Id);
+                    return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                    {
+                        Detail = "rawPassword is required for this account"
+                    });
+                }
+
+                passwordValid = _passwordService.VerifyPassword(request.RawPassword, user.PasswordHash);
+
+                if (passwordValid)
+                {
+                    user.PasswordHash = _passwordService.HashPassword(normalised);
+                    user.LastUpdatedAtUtc = DateTime.UtcNow;
+                    user.LastUpdatedByUserId = user.Id;
+                    await _db.SaveChangesAsync();
+
+                    _logger.LogInformation("Upgraded legacy BCrypt password hash to Argon2 for user {UserId}", user.Id);
+                }
+            }
+            else
+            {
+                passwordValid = _passwordService.VerifyPassword(normalised, user.PasswordHash);
+            }
+
+            if (!passwordValid)
+            {
+                _logger.LogWarning("Login failed: incorrect password for user {UserId}", user.Id);
                 await this._wafService.RecordFailedLoginAsync(
                     ipAddress: HttpContext.Connection.RemoteIpAddress,
                     attemptedEmail: request.EmailAddress,
@@ -384,6 +390,7 @@ public class AuthenticationController : ControllerBase
 
             if (!user.AllowLogin)
             {
+                _logger.LogWarning("Login failed: user {UserId} is not allowed to log in", user.Id);
                 await this._wafService.RecordFailedLoginAsync(
                     ipAddress: HttpContext.Connection.RemoteIpAddress,
                     attemptedEmail: request.EmailAddress,
