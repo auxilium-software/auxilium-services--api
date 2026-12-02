@@ -99,6 +99,12 @@
         "UploadFiles",
         "DeleteFiles"
       ],
+      /**
+        A standard client looking at themselves.
+        Everything they can change about themselves was captured at registration or by the one-shot /me/onboarding endpoint, so after that it is read-only to them,
+          corrections go through their case worker (WorkerOfClient) or an administrator.
+        Language preference stays editable because the portal syncs it on every login.
+      */
       "SelfClient": [
         "ViewBasic",
         "ViewContact",
