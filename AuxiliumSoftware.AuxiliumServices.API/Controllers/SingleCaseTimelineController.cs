@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.Case;
 using AuxiliumSoftware.AuxiliumServices.API.Models.CaseTimeline;
@@ -44,31 +45,12 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
         {
             try
             {
-                var (user, error) = await GetCurrentUserAsync();
+                var (user, _, error) = await RequireCaseCapabilityAsync(
+                    caseId,
+                    CaseCapabilityEnum.ManageTimeline,
+                    "Only case workers assigned to this case can add timeline entries"
+                );
                 if (error != null) return error;
-
-                // check the user's access to the case
-                if (!await _caseDocService.CheckUserAccessAsync(caseId, user!))
-                {
-                    return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                    {
-                        Detail = "You don't have permission to add timeline entries to this case"
-                    });
-                }
-
-                var caseDoc = await _caseDocService.GetDocumentAsync(caseId);
-                if (
-                    caseDoc == null
-                    || caseDoc.Workers == null
-                    || !caseDoc.Workers.Any(w => w.UserId == user.Id)
-                    || user.IsAdministrator
-                )
-                {
-                    return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                    {
-                        Detail = "Only case workers assigned to this case can add timeline entries"
-                    });
-                }
 
                 // create the timeline entry
                 var entry = await _caseDocService.CreateTimelineEntryAsync(
@@ -118,38 +100,19 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
         {
             try
             {
-                var (user, error) = await GetCurrentUserAsync();
+                var (user, _, error) = await RequireCaseCapabilityAsync(
+                    caseId,
+                    CaseCapabilityEnum.ManageTimeline,
+                    "Only case workers assigned to this case can update timeline entries"
+                );
                 if (error != null) return error;
-
-                // check the user's access to the case
-                if (!await _caseDocService.CheckUserAccessAsync(caseId, user!))
-                {
-                    return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                    {
-                        Detail = "You don't have permission to update timeline entries for this case"
-                    });
-                }
-
-                var caseDoc = await _caseDocService.GetDocumentAsync(caseId);
-                if (
-                    caseDoc == null
-                    || caseDoc.Workers == null
-                    || !caseDoc.Workers.Any(w => w.UserId == user.Id)
-                    || user.IsAdministrator
-                )
-                {
-                    return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                    {
-                        Detail = "Only case workers assigned to this case can add timeline entries"
-                    });
-                }
 
                 // update the timeline entry
                 await _caseDocService.UpdateTimelineEntryAsync(
                     caseId: caseId,
                     timelineEntryId: timelineEntryId,
                     occuredAt: request.OccurredAtUtc,
-                    updatedBy: user.Id,
+                    updatedBy: user!.Id,
                     title: request.Title,
                     description: request.Description
                 );
@@ -181,31 +144,18 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
         {
             try
             {
-                var (user, error) = await GetCurrentUserAsync();
+                var (user, _, error) = await RequireCaseCapabilityAsync(
+                    caseId,
+                    CaseCapabilityEnum.ManageTimeline,
+                    "Only case workers and admins can delete timeline entries"
+                );
                 if (error != null) return error;
-
-                // check the user's access to the case
-                var caseDoc = await _caseDocService.GetDocumentAsync(caseId);
-                if (caseDoc == null)
-                {
-                    return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" });
-                }
-
-                // only admins and case workers can delete timeline entries
-                var isWorker = caseDoc.Workers?.Any(w => w.UserId == user!.Id) ?? false;
-                if (!user!.IsAdministrator && !isWorker)
-                {
-                    return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                    {
-                        Detail = "Only case workers and admins can delete timeline entries"
-                    });
-                }
 
                 // delete the timeline entry
                 await _caseDocService.DeleteTimelineEntryAsync(
                     caseId: caseId,
                     timelineEntryId: timelineEntryId,
-                    actorUserId: user.Id
+                    actorUserId: user!.Id
                 );
 
                 return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());

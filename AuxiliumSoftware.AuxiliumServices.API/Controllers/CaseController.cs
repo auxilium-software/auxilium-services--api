@@ -1,14 +1,14 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Common.Utilities;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.Case;
-using AuxiliumSoftware.AuxiliumServices.API.Models.File;
-using AuxiliumSoftware.AuxiliumServices.Common.DataTransferObjects;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.EntityModels;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.Enumerators;
 using AuxiliumSoftware.AuxiliumServices.Common.Enumerators;
 using AuxiliumSoftware.AuxiliumServices.Common.Services;
+using AuxiliumSoftware.AuxiliumServices.Common.Utilities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -21,8 +21,9 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers;
 [Authorize]
 public class CaseController : LoggedInControllerBase
 {
+    private const int MaxPageSize = 100;
+
     private readonly ICaseDocumentService _caseDocService;
-    private readonly IFileDocumentService _fileService;
 
     public CaseController(
         ISystemSettingsService systemSettingsService,
@@ -32,13 +33,11 @@ public class CaseController : LoggedInControllerBase
         ILogger<CaseController> logger,
         ITotpService totpService,
 
-        ICaseDocumentService caseDocService,
-        IFileDocumentService fileService
+        ICaseDocumentService caseDocService
         )
         : base(systemSettingsService, configuration, db, waf, logger, totpService)
     {
         _caseDocService = caseDocService;
-        _fileService = fileService;
     }
 
     [HttpPost("")]
@@ -55,7 +54,8 @@ public class CaseController : LoggedInControllerBase
             var (user, error) = await RequireCaseWorkerAsync();
             if (error != null) return error;
 
-            // create the case entity
+            var now = DateTime.UtcNow;
+
             var caseEntity = new CaseEntityModel
             {
                 Id = Guid.NewGuid(),
@@ -64,23 +64,23 @@ public class CaseController : LoggedInControllerBase
                 Status = CaseStatusEnum.Open,
                 Sensitivity = CaseSensitivityEnum.Confidential,
                 CreatedByUserId = user!.Id,
-                CreatedAtUtc = DateTime.UtcNow,
-                LastUpdatedAtUtc = DateTime.UtcNow,
+                CreatedAtUtc = now,
+                LastUpdatedAtUtc = now,
                 LastUpdatedByUserId = user.Id
             };
 
             //TODO: don't use EF directly here
             Db.Cases.Add(caseEntity);
 
-            // add currently logged in user as a client
-            Db.CaseClients.Add(new CaseClientEntityModel
+            var creatorAssignment = new CaseWorkerEntityModel
             {
-                Id = Guid.NewGuid(),
+                Id = UUIDUtilities.GenerateV5(DatabaseObjectTypeEnum.Case_Worker),
                 CaseId = caseEntity.Id,
                 UserId = user.Id,
                 CreatedByUserId = user.Id,
-                CreatedAtUtc = DateTime.UtcNow
-            });
+                CreatedAtUtc = now
+            };
+            Db.CaseWorkers.Add(creatorAssignment);
 
             await this._caseDocService.WriteToAuditLog(
                 actorUserId: user.Id,
@@ -88,32 +88,23 @@ public class CaseController : LoggedInControllerBase
                 entityType: CaseEntityTypeEnum.Case,
                 actionType: AuditLogActionTypeEnum.Creation
             );
+            await this._caseDocService.WriteToAuditLog(
+                actorUserId: user.Id,
+                caseId: caseEntity.Id,
+                entityType: CaseEntityTypeEnum.Case_Worker,
+                actionType: AuditLogActionTypeEnum.Assignment,
+                entityId: user.Id
+            );
 
             await Db.SaveChangesAsync();
 
             this.Logger.LogInformation("Created case {CaseId} by user {UserId}", caseEntity.Id, user.Id);
 
-            // build the response model
-            var response = new CaseResponseModel
-            {
-                ID = caseEntity.Id,
-                CreatedAt = caseEntity.CreatedAtUtc,
-                CreatedBy = caseEntity.CreatedByUserId,
-                LastUpdatedAt = caseEntity.LastUpdatedAtUtc,
-                LastUpdatedBy = caseEntity.LastUpdatedByUserId,
-                Title = caseEntity.Title,
-                Description = caseEntity.Description,
-                Status = caseEntity.Status,
-                Sensitivity = caseEntity.Sensitivity,
-                Clients = new List<Guid> { user.Id },
-                Workers = new List<Guid>(),
-                Files = new List<string>(),
-                Messages = new List<string>(),
-                Todos = new Dictionary<string, object>(),
-                Timeline = new Dictionary<string, object>(),
-                AdditionalProperties = new Dictionary<string, AdditionalPropertySubStructureDTO>(),
-                Referrer = null,
-            };
+            caseEntity.Clients = new List<CaseClientEntityModel>();
+            caseEntity.Workers = new List<CaseWorkerEntityModel> { creatorAssignment };
+
+            var access = AccessPolicy.GetCaseAccess(user, caseEntity);
+            var response = ControllerUtilities.CaseMapToCaseResponseModel(caseEntity, access);
 
             return StatusCode(StatusCodes.Status201Created, response);
         }
@@ -138,50 +129,9 @@ public class CaseController : LoggedInControllerBase
             var (user, error) = await GetCurrentUserAsync();
             if (error != null) return error;
 
-            var query = Db.Cases
-                .Include(c => c.Clients)
-                .Include(c => c.Workers)
-                .Include(c => c.Files)
-                .Include(c => c.Messages)
-                .Include(c => c.Todos)
-                .Include(c => c.AdditionalProperties)
-                .Where(c => c.Clients!.Any(cl => cl.UserId == user!.Id));
+            var query = Db.Cases.Where(c => c.Clients!.Any(cl => cl.UserId == user!.Id));
 
-            query = ControllerUtilities.ApplySortingForCases(query, sortBy, sortOrder);
-
-            var total = await query.CountAsync();
-            var totalPages = (int)Math.Ceiling(total / (double)pageSize);
-
-            var cases = await query
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync();
-            var caseIds = cases.Select(c => c.Id).ToList();
-            var assignmentEvents = await Db.Log_CaseModificationEvents
-                .Where(e => caseIds.Contains(e.CaseId)
-                    && (e.EntityType == CaseEntityTypeEnum.Case_Client || e.EntityType == CaseEntityTypeEnum.Case_Worker)
-                    && (e.Action == AuditLogActionTypeEnum.Assignment || e.Action == AuditLogActionTypeEnum.Unassignment))
-                .ToListAsync();
-            var eventsByCase = assignmentEvents
-                .GroupBy(e => e.CaseId)
-                .ToDictionary(g => g.Key, g => g.AsEnumerable());
-            var caseResponses = cases
-                .Select(c => ControllerUtilities.CaseMapToCaseResponseModel(
-                    c,
-                    eventsByCase.TryGetValue(c.Id, out var evs) ? evs : null))
-                .ToList();
-
-            var response = new PaginatedCasesResponseModel
-            {
-                Cases = caseResponses,
-                Total = total,
-                Page = page,
-                PerPage = pageSize,
-                TotalPages = totalPages,
-                HasMore = page < totalPages
-            };
-
-            return StatusCode(StatusCodes.Status200OK, response);
+            return StatusCode(StatusCodes.Status200OK, await BuildPageAsync(query, user!, page, pageSize, sortBy, sortOrder));
         }
         catch (Exception ex)
         {
@@ -204,50 +154,9 @@ public class CaseController : LoggedInControllerBase
             var (user, error) = await GetCurrentUserAsync();
             if (error != null) return error;
 
-            var query = Db.Cases
-                .Include(c => c.Clients)
-                .Include(c => c.Workers)
-                .Include(c => c.Files)
-                .Include(c => c.Messages)
-                .Include(c => c.Todos)
-                .Include(c => c.AdditionalProperties)
-                .Where(c => c.Workers!.Any(w => w.UserId == user!.Id));
+            var query = Db.Cases.Where(c => c.Workers!.Any(w => w.UserId == user!.Id));
 
-            query = ControllerUtilities.ApplySortingForCases(query, sortBy, sortOrder);
-
-            var total = await query.CountAsync();
-            var totalPages = (int)Math.Ceiling(total / (double)pageSize);
-
-            var cases = await query
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync();
-            var caseIds = cases.Select(c => c.Id).ToList();
-            var auditLog = await Db.Log_CaseModificationEvents
-                .Where(e => caseIds.Contains(e.CaseId)
-                    && (e.EntityType == CaseEntityTypeEnum.Case_Client || e.EntityType == CaseEntityTypeEnum.Case_Worker)
-                    && (e.Action == AuditLogActionTypeEnum.Assignment || e.Action == AuditLogActionTypeEnum.Unassignment))
-                .ToListAsync();
-            var eventsByCase = auditLog
-                .GroupBy(e => e.CaseId)
-                .ToDictionary(g => g.Key, g => g.AsEnumerable());
-            var caseResponses = cases
-                .Select(c => ControllerUtilities.CaseMapToCaseResponseModel(
-                    c,
-                    eventsByCase.TryGetValue(c.Id, out var evs) ? evs : null))
-                .ToList();
-
-            var response = new PaginatedCasesResponseModel
-            {
-                Cases = caseResponses,
-                Total = total,
-                Page = page,
-                PerPage = pageSize,
-                TotalPages = totalPages,
-                HasMore = page < totalPages
-            };
-
-            return StatusCode(StatusCodes.Status200OK, response);
+            return StatusCode(StatusCodes.Status200OK, await BuildPageAsync(query, user!, page, pageSize, sortBy, sortOrder));
         }
         catch (Exception ex)
         {
@@ -273,40 +182,12 @@ public class CaseController : LoggedInControllerBase
             var (user, error) = await GetCurrentUserAsync();
             if (error != null) return error;
 
-            IQueryable<CaseEntityModel> query;
+            IQueryable<CaseEntityModel> query = Db.Cases;
 
-            if (user!.IsAdministrator)
+            if (!string.IsNullOrEmpty(status)
+                && Enum.TryParse<CaseStatusEnum>(status, ignoreCase: true, out var statusEnum))
             {
-                // admins see all cases
-                query = Db.Cases
-                    .Include(c => c.Clients)
-                    .Include(c => c.Workers)
-                    .Include(c => c.Files)
-                    .Include(c => c.Messages)
-                    .Include(c => c.Todos)
-                    .Include(c => c.AdditionalProperties);
-            }
-            else
-            {
-                // regular users see cases where they are client OR worker
-                query = Db.Cases
-                    .Include(c => c.Clients)
-                    .Include(c => c.Workers)
-                    .Include(c => c.Files)
-                    .Include(c => c.Messages)
-                    .Include(c => c.Todos)
-                    .Include(c => c.AdditionalProperties)
-                    .Where(c => c.Clients!.Any(cl => cl.UserId == user.Id) ||
-                               c.Workers!.Any(w => w.UserId == user.Id));
-            }
-
-            // apply filters
-            if (!string.IsNullOrEmpty(status))
-            {
-                if (Enum.TryParse<CaseStatusEnum>(status, ignoreCase: true, out var statusEnum))
-                {
-                    query = query.Where(c => c.Status == statusEnum);
-                }
+                query = query.Where(c => c.Status == statusEnum);
             }
 
             if (!string.IsNullOrEmpty(search))
@@ -316,46 +197,75 @@ public class CaseController : LoggedInControllerBase
                     (c.Description ?? "").Contains(search));
             }
 
-            query = ControllerUtilities.ApplySortingForCases(query, sortBy, sortOrder);
-
-            var total = await query.CountAsync();
-            var totalPages = (int)Math.Ceiling(total / (double)pageSize);
-
-            var cases = await query
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync();
-            var caseIds = cases.Select(c => c.Id).ToList();
-            var assignmentEvents = await Db.Log_CaseModificationEvents
-                .Where(e => caseIds.Contains(e.CaseId)
-                    && (e.EntityType == CaseEntityTypeEnum.Case_Client || e.EntityType == CaseEntityTypeEnum.Case_Worker)
-                    && (e.Action == AuditLogActionTypeEnum.Assignment || e.Action == AuditLogActionTypeEnum.Unassignment))
-                .ToListAsync();
-            var eventsByCase = assignmentEvents
-                .GroupBy(e => e.CaseId)
-                .ToDictionary(g => g.Key, g => g.AsEnumerable());
-            var caseResponses = cases
-                .Select(c => ControllerUtilities.CaseMapToCaseResponseModel(
-                    c,
-                    eventsByCase.TryGetValue(c.Id, out var evs) ? evs : null))
-                .ToList();
-
-            var response = new PaginatedCasesResponseModel
-            {
-                Cases = caseResponses,
-                Total = total,
-                Page = page,
-                PerPage = pageSize,
-                TotalPages = totalPages,
-                HasMore = page < totalPages
-            };
-
-            return StatusCode(StatusCodes.Status200OK, response);
+            return StatusCode(StatusCodes.Status200OK, await BuildPageAsync(query, user!, page, pageSize, sortBy, sortOrder));
         }
         catch (Exception ex)
         {
             this.Logger.LogError(ex, "Failed to search cases");
             return StatusCode(StatusCodes.Status500InternalServerError, new FailureResponseModel { Detail = "Failed to fetch cases" });
         }
+    }
+
+    private async Task<PaginatedCasesResponseModel> BuildPageAsync(
+        IQueryable<CaseEntityModel> query,
+        UserEntityModel user,
+        int page,
+        int pageSize,
+        string? sortBy,
+        string? sortOrder
+    )
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, MaxPageSize);
+
+        query = AccessPolicy.WhereViewerHas(query, user, CaseCapabilityEnum.ViewSummary);
+        query = ControllerUtilities.ApplySortingForCases(query, sortBy, sortOrder);
+
+        var total = await query.CountAsync();
+        var totalPages = (int)Math.Ceiling(total / (double)pageSize);
+
+        var cases = await query
+            .Include(c => c.Clients)
+            .Include(c => c.Workers)
+            .Include(c => c.Files)
+            .Include(c => c.Messages)
+            .Include(c => c.Todos)
+            .Include(c => c.AdditionalProperties)
+            .AsSplitQuery()
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync();
+
+        var accessByCase = cases.ToDictionary(c => c.Id, c => AccessPolicy.GetCaseAccess(user, c));
+
+        var internalCaseIds = accessByCase
+            .Where(kv => kv.Value.Has(CaseCapabilityEnum.ViewInternalDetail))
+            .Select(kv => kv.Key)
+            .ToList();
+
+        var eventsByCase = (await Db.Log_CaseModificationEvents
+                .Where(e => internalCaseIds.Contains(e.CaseId)
+                    && (e.EntityType == CaseEntityTypeEnum.Case_Client || e.EntityType == CaseEntityTypeEnum.Case_Worker)
+                    && (e.Action == AuditLogActionTypeEnum.Assignment || e.Action == AuditLogActionTypeEnum.Unassignment))
+                .ToListAsync())
+            .GroupBy(e => e.CaseId)
+            .ToDictionary(g => g.Key, g => g.AsEnumerable());
+
+        var caseResponses = cases
+            .Select(c => ControllerUtilities.CaseMapToCaseResponseModel(
+                c,
+                accessByCase[c.Id],
+                eventsByCase.TryGetValue(c.Id, out var evs) ? evs : null))
+            .ToList();
+
+        return new PaginatedCasesResponseModel
+        {
+            Cases = caseResponses,
+            Total = total,
+            Page = page,
+            PerPage = pageSize,
+            TotalPages = totalPages,
+            HasMore = page < totalPages
+        };
     }
 }

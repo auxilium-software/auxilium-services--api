@@ -1,11 +1,11 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.Case;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework;
-using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.EntityModels;
-using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.Enumerators;
 using AuxiliumSoftware.AuxiliumServices.Common.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace AuxiliumSoftware.AuxiliumServices.API.Controllers;
 
@@ -46,28 +46,20 @@ public class SingleCasePeopleController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.ManageClients,
+                "You don't have permission to add clients to this case"
+            );
             if (error != null) return error;
 
-            // grab the case with workers
-            var caseDoc = await _caseDocService.GetDocumentAsync(caseId);
-            if (caseDoc == null)
+            var targetExists = await Db.Users.AnyAsync(u => u.Id == request.UserID);
+            if (!targetExists)
             {
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" });
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel { Detail = "That user does not exist" });
             }
 
-            // only admins or existing workers can add clients
-            var isWorker = caseDoc.Workers?.Any(w => w.UserId == user!.Id) ?? false;
-            if (!user!.IsAdministrator && !isWorker)
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to add clients to this case"
-                });
-            }
-
-            // check if the client already exists
-            var isAlreadyClient = caseDoc.Clients?.Any(c => c.UserId == request.UserID) ?? false;
+            var isAlreadyClient = await Db.CaseClients.AnyAsync(cc => cc.CaseId == caseId && cc.UserId == request.UserID);
             if (isAlreadyClient)
             {
                 return StatusCode(StatusCodes.Status409Conflict, new FailureResponseModel
@@ -76,11 +68,10 @@ public class SingleCasePeopleController : LoggedInControllerBase
                 });
             }
 
-            // add client
             await _caseDocService.AddClientAsync(
                 caseId: caseId,
                 userId: request.UserID,
-                actorUserId: user.Id
+                actorUserId: user!.Id
             );
 
             this.Logger.LogInformation(
@@ -110,31 +101,23 @@ public class SingleCasePeopleController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.ManageClients,
+                "You don't have permission to remove clients from this case"
+            );
             if (error != null) return error;
 
-            // grab the case with workers
-            var caseDoc = await _caseDocService.GetDocumentAsync(caseId);
-            if (caseDoc == null)
+            var isClient = await Db.CaseClients.AnyAsync(cc => cc.CaseId == caseId && cc.UserId == clientId);
+            if (!isClient)
             {
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" });
+                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "That user is not a client on this case" });
             }
 
-            // only admins or existing workers can remove clients
-            var isWorker = caseDoc.Workers?.Any(w => w.UserId == user!.Id) ?? false;
-            if (!user!.IsAdministrator && !isWorker)
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to remove clients from this case"
-                });
-            }
-
-            // remove the client
             await _caseDocService.RemoveClientAsync(
                 caseId: caseId,
                 userId: clientId,
-                actorUserId: user.Id
+                actorUserId: user!.Id
             );
 
             this.Logger.LogInformation(
@@ -167,28 +150,28 @@ public class SingleCasePeopleController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.ManageWorkers,
+                "You don't have permission to add workers to this case"
+            );
             if (error != null) return error;
 
-            // grab the case with workers
-            var caseDoc = await _caseDocService.GetDocumentAsync(caseId);
-            if (caseDoc == null)
+            var target = await Db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == request.UserID);
+            if (target == null)
             {
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" });
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel { Detail = "That user does not exist" });
             }
 
-            // only admins or existing workers can add workers
-            var isWorker = caseDoc.Workers?.Any(w => w.UserId == user!.Id) ?? false;
-            if (!user!.IsAdministrator && !isWorker)
+            if (!AccessPolicy.IsEligibleCaseWorker(target))
             {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
                 {
-                    Detail = "You don't have permission to add workers to this case"
+                    Detail = "Only case workers, case worker managers, or administrators can be assigned as workers"
                 });
             }
 
-            // check if worker already exists
-            var isAlreadyWorker = caseDoc.Workers?.Any(w => w.UserId == request.UserID) ?? false;
+            var isAlreadyWorker = await Db.CaseWorkers.AnyAsync(cw => cw.CaseId == caseId && cw.UserId == request.UserID);
             if (isAlreadyWorker)
             {
                 return StatusCode(StatusCodes.Status409Conflict, new FailureResponseModel
@@ -197,11 +180,10 @@ public class SingleCasePeopleController : LoggedInControllerBase
                 });
             }
 
-            // add worker
             await _caseDocService.AddWorkerAsync(
                 caseId: caseId,
                 userId: request.UserID,
-                actorUserId: user.Id
+                actorUserId: user!.Id
             );
 
             this.Logger.LogInformation(
@@ -231,31 +213,23 @@ public class SingleCasePeopleController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.ManageWorkers,
+                "You don't have permission to remove workers from this case"
+            );
             if (error != null) return error;
 
-            // get case with workers
-            var caseDoc = await _caseDocService.GetDocumentAsync(caseId);
-            if (caseDoc == null)
+            var isWorker = await Db.CaseWorkers.AnyAsync(cw => cw.CaseId == caseId && cw.UserId == workerId);
+            if (!isWorker)
             {
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" });
+                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "That user is not a worker on this case" });
             }
 
-            // only admins or existing workers can remove workers
-            var isWorker = caseDoc.Workers?.Any(w => w.UserId == user!.Id) ?? false;
-            if (!user!.IsAdministrator && !isWorker)
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to remove workers from this case"
-                });
-            }
-
-            // remove worker
             await _caseDocService.RemoveWorkerAsync(
                 caseId: caseId,
                 userId: workerId,
-                actorUserId: user.Id
+                actorUserId: user!.Id
             );
 
             this.Logger.LogInformation(

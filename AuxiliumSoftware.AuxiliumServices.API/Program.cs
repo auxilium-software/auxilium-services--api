@@ -1,3 +1,6 @@
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Misc;
+using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Services;
+using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Services.Implementations;
 using AuxiliumSoftware.AuxiliumServices.API.Filters;
 using AuxiliumSoftware.AuxiliumServices.API.JsonSerialisationConverters;
 using AuxiliumSoftware.AuxiliumServices.API.Metrics;
@@ -68,6 +71,7 @@ builder.Services.AddControllers()
         // options.JsonSerializerOptions.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
 
         options.JsonSerializerOptions.Converters.Add(new IpAddressJsonConverter());
+        options.JsonSerializerOptions.Converters.Add(new JsonPropertyNameEnumConverterFactory());
 
         options.JsonSerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles;
     });
@@ -166,9 +170,19 @@ builder.Services.AddScoped<ICaseDocumentService, CaseDocumentService>();
 builder.Services.AddScoped<IUserDocumentService, UserDocumentService>();
 builder.Services.AddScoped<IFileDocumentService, FileDocumentService>();
 builder.Services.AddScoped<IMessageDocumentService, MessageDocumentService>();
+builder.Services.AddScoped<ICaseAdditionalPropertyGroupService, CaseAdditionalPropertyGroupService>();
+builder.Services.AddScoped<IUserAdditionalPropertyGroupService, UserAdditionalPropertyGroupService>();
+builder.Services.AddScoped<ICaseAdditionalPropertyDefinitionService, CaseAdditionalPropertyDefinitionService>();
+builder.Services.AddScoped<IUserAdditionalPropertyDefinitionService, UserAdditionalPropertyDefinitionService>();
+
+builder.Services.AddScoped<ICaseMergeService, CaseMergeService>();
+builder.Services.AddScoped<IUserMergeService, UserMergeService>();
 
 builder.Services.AddScoped<IWebApplicationFirewallService, WebApplicationFirewallService>();
 builder.Services.AddScoped<ITotpService, TotpService>();
+
+builder.Services.AddSingleton(AccessPolicyDefinition.Load(builder.Configuration["API:AccessPolicy:Path"]));
+builder.Services.AddScoped<IAccessPolicyService, AccessPolicyService>();
 
 
 var rabbitConfig = builder.Configuration
@@ -299,6 +313,7 @@ if (builder.Configuration.GetValue<bool>("API:UseHttpsRedirection"))
 app.UseCors();
 
 app.UseMiddleware<WafIpMiddleware>();
+
 app.UseMiddleware<HttpMetricsMiddleware>();
 
 app.UseAuthentication();

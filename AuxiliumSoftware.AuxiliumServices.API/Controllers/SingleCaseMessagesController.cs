@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.CaseMessage;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework;
@@ -46,17 +47,12 @@ public class SingleCaseMessagesController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.PostMessages,
+                "You don't have permission to add messages to this case"
+            );
             if (error != null) return error;
-
-            // check case access
-            if (!await _caseDocService.CheckUserAccessAsync(caseId, user!))
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to add messages to this case"
-                });
-            }
 
             // create the message
             var messageDoc = await _messageService.CreateMessageAsync(
@@ -112,16 +108,12 @@ public class SingleCaseMessagesController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (_, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.ViewMessages,
+                "You don't have permission to view messages in this case"
+            );
             if (error != null) return error;
-
-            if (!await _caseDocService.CheckUserAccessAsync(caseId, user!))
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to view messages in this case"
-                });
-            }
 
             var messages = await _messageService.GetMessagesForCaseAsync(caseId);
 
@@ -169,16 +161,12 @@ public class SingleCaseMessagesController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.ViewMessages,
+                "You don't have permission to view messages in this case"
+            );
             if (error != null) return error;
-
-            if (!await _caseDocService.CheckUserAccessAsync(caseId, user!))
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to view messages in this case"
-                });
-            }
 
             var messageDoc = await _messageService.GetMessageAsync(messageId);
             if (messageDoc == null)
@@ -233,24 +221,12 @@ public class SingleCaseMessagesController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.DeleteMessages,
+                "Only case workers and admins can delete messages"
+            );
             if (error != null) return error;
-
-            // check if the user is worker or admin
-            var caseDoc = await _caseDocService.GetDocumentAsync(caseId);
-            if (caseDoc == null)
-            {
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" });
-            }
-
-            var isWorker = caseDoc.Workers?.Any(w => w.UserId == user!.Id) ?? false;
-            if (!user!.IsAdministrator && !isWorker)
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "Only case workers and admins can delete messages"
-                });
-            }
 
             // verify the message actually exists and belongs to case
             var message = await _messageService.GetMessageAsync(messageId);
@@ -268,7 +244,7 @@ public class SingleCaseMessagesController : LoggedInControllerBase
 
             this.Logger.LogInformation(
                 "Message {MessageId} deleted from case {CaseId} by user {UserId}",
-                messageId, caseId, user.Id
+                messageId, caseId, user!.Id
             );
 
             return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());

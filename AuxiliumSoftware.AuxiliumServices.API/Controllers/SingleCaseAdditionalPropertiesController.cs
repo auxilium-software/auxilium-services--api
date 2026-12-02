@@ -1,4 +1,6 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+using AuxiliumSoftware.AuxiliumServices.API.Mappers;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.AdditionalProperty;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework;
@@ -40,8 +42,26 @@ public class SingleCaseAdditionalPropertiesController : LoggedInControllerBase
     private async Task<(CaseEntityModel? caseEntity, ActionResult? error)> GetCaseWithAccessCheckAsync(
         Guid caseId,
         UserEntityModel user,
-        bool requireWorker = false)
+        bool requireWorker = false
+    )
     {
+        var access = await AccessPolicy.GetCaseAccessAsync(user, caseId);
+        if (access == null || !access.Has(CaseCapabilityEnum.ViewSummary))
+        {
+            return (null, StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" }));
+        }
+
+        var required = requireWorker ? CaseCapabilityEnum.ManageProperties : CaseCapabilityEnum.ViewProperties;
+        if (!access.Has(required))
+        {
+            return (null, StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
+            {
+                Detail = requireWorker
+                    ? "Only case workers can modify properties"
+                    : "You don't have permission to view this case's properties"
+            }));
+        }
+
         var caseEntity = await Db.Cases
             .Include(c => c.Clients)
             .Include(c => c.Workers)
@@ -50,30 +70,6 @@ public class SingleCaseAdditionalPropertiesController : LoggedInControllerBase
         if (caseEntity == null)
         {
             return (null, StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" }));
-        }
-
-        var isWorker = (caseEntity.Workers ?? []).Any(w => w.UserId == user.Id);
-        var isClient = (caseEntity.Clients ?? []).Any(c => c.UserId == user.Id);
-
-        if (requireWorker)
-        {
-            if (!user.IsAdministrator && !isWorker)
-            {
-                return (null, StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "Only case workers can modify properties"
-                }));
-            }
-        }
-        else
-        {
-            if (!user.IsAdministrator && !isWorker && !isClient)
-            {
-                return (null, StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to view this case"
-                }));
-            }
         }
 
         return (caseEntity, null);
@@ -85,7 +81,8 @@ public class SingleCaseAdditionalPropertiesController : LoggedInControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<AdditionalPropertyResponseModel>> GetProperty(
         Guid caseId,
-        Guid propertyId)
+        Guid propertyId
+    )
     {
         var (user, error) = await GetCurrentUserAsync();
         if (error != null) return error;
@@ -108,14 +105,17 @@ public class SingleCaseAdditionalPropertiesController : LoggedInControllerBase
             Content = property.Content,
             ContentType = property.ContentType,
             CreatedAt = property.CreatedAtUtc,
-            LastUpdatedAt = property.LastUpdatedAtUtc
+            LastUpdatedAt = property.LastUpdatedAtUtc,
+            GroupId = property.GroupId,
+            GroupDisplayName = AdditionalPropertyGroupMapper.ResolveDisplayName(property.Group, user!.LanguagePreference),
         };
 
-        if (property.ContentType == Common.Constants.DataEnumeratorReferenceContentType
-            && Guid.TryParse(property.Content, out var valueId))
+        if (
+            property.ContentType == Common.Constants.DataEnumeratorReferenceContentType
+            && Guid.TryParse(property.Content, out var valueId)
+        )
         {
-            var resolved = await _dataEnumeratorService.ResolveValueDisplaysAsync(
-                [valueId], user!.LanguagePreference);
+            var resolved = await _dataEnumeratorService.ResolveValueDisplaysAsync([valueId], user!.LanguagePreference);
             if (resolved.TryGetValue(valueId, out var r))
             {
                 response.DataEnumeratorId = r.EnumTypeId;
@@ -135,7 +135,8 @@ public class SingleCaseAdditionalPropertiesController : LoggedInControllerBase
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<AdditionalPropertyCreationResponseModel>> CreateProperty(
         Guid caseId,
-        [FromBody] AdditionalPropertyCreationRequestModel request)
+        [FromBody] AdditionalPropertyCreationRequestModel request
+    )
     {
         try
         {
@@ -147,17 +148,31 @@ public class SingleCaseAdditionalPropertiesController : LoggedInControllerBase
 
             var effectiveName = request.OriginalName;
 
-            if (string.IsNullOrWhiteSpace(effectiveName)
-                && request.ContentType == Common.Constants.DataEnumeratorReferenceContentType)
+            if (
+                string.IsNullOrWhiteSpace(effectiveName)
+                && request.ContentType == Common.Constants.DataEnumeratorReferenceContentType
+            )
             {
                 if (!Guid.TryParse(request.Content, out var valueId))
+                {
                     return StatusCode(StatusCodes.Status400BadRequest,
-                        new FailureResponseModel { Detail = "Invalid enumerator value reference" });
+                        new FailureResponseModel
+                        {
+                            Detail = "Invalid enumerator value reference"
+                        }
+                    );
+                }
 
                 var resolved = await _dataEnumeratorService.ResolveValueDisplaysAsync([valueId], null);
                 if (!resolved.TryGetValue(valueId, out var r))
+                {
                     return StatusCode(StatusCodes.Status400BadRequest,
-                        new FailureResponseModel { Detail = "Enumerator value not found" });
+                        new FailureResponseModel
+                        {
+                            Detail = "Enumerator value not found"
+                        }
+                    );
+                }
 
                 effectiveName = r.EnumCanonicalName;
             }
@@ -165,23 +180,32 @@ public class SingleCaseAdditionalPropertiesController : LoggedInControllerBase
             if (string.IsNullOrWhiteSpace(effectiveName))
             {
                 return StatusCode(StatusCodes.Status400BadRequest,
-                    new FailureResponseModel { Detail = "Property name is required" });
+                    new FailureResponseModel
+                    {
+                        Detail = "Property name is required"
+                    }
+                );
             }
 
             var newId = await _caseDocService.SaveAdditionalPropertyAsync(
-                user!,
-                caseId,
-                effectiveName,
-                request.Content,
-                request.ContentType
+                currentUser: user!,
+                caseId: caseId,
+                groupId: request.GroupId,
+                additionalPropertyDisplayName: effectiveName,
+                additionalPropertyContent: request.Content,
+                contentType: request.ContentType
             );
 
             Logger.LogInformation(
                 "Created property {PropertyId} ({Name}) for case {CaseId} by {CurrentUserId}",
-                newId, effectiveName, caseId, user!.Id);
+                newId, effectiveName, caseId, user!.Id
+            );
 
-            return StatusCode(StatusCodes.Status201Created,
-                new AdditionalPropertyCreationResponseModel { Id = newId });
+            return StatusCode(StatusCodes.Status201Created, new AdditionalPropertyCreationResponseModel { Id = newId });
+        }
+        catch (KeyNotFoundException)
+        {
+            return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel { Detail = "Group not found" });
         }
         catch (Exception ex)
         {
@@ -213,11 +237,17 @@ public class SingleCaseAdditionalPropertiesController : LoggedInControllerBase
             if (caseError != null) return caseError;
 
             await _caseDocService.UpdateAdditionalPropertyAsync(
-                caseId, propertyId, request.Content, request.ContentType, user!.Id);
+                caseId,
+                propertyId,
+                request.Content,
+                request.ContentType,
+                user!.Id
+            );
 
             Logger.LogInformation(
                 "Updated property {PropertyId} for case {CaseId} by {CurrentUserId}",
-                propertyId, caseId, user.Id);
+                propertyId, caseId, user.Id
+            );
 
             return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());
         }
@@ -236,6 +266,57 @@ public class SingleCaseAdditionalPropertiesController : LoggedInControllerBase
         }
     }
 
+    [HttpPatch("{propertyId:guid}/group")]
+    [ProducesResponseType(typeof(SuccessResponseModel), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<SuccessResponseModel>> MovePropertyToGroup(
+        Guid caseId,
+        Guid propertyId,
+        [FromBody] AdditionalPropertyMoveToGroupRequestModel request
+    )
+    {
+        try
+        {
+            var (user, error) = await GetCurrentUserAsync();
+            if (error != null) return error;
+
+            var (caseEntity, caseError) = await GetCaseWithAccessCheckAsync(caseId, user!, requireWorker: true);
+            if (caseError != null) return caseError;
+
+            var propertyExists = await Db.CaseAdditionalProperties
+                .AnyAsync(p => p.CaseId == caseId && p.Id == propertyId);
+            if (!propertyExists)
+            {
+                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Property not found" });
+            }
+
+            await _caseDocService.MoveAdditionalPropertyToGroupAsync(caseId, propertyId, request.GroupId, user!.Id);
+
+            Logger.LogInformation(
+                "Moved property {PropertyId} for case {CaseId} to group {GroupId} by {CurrentUserId}",
+                propertyId, caseId, request.GroupId, user.Id
+            );
+
+            return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());
+        }
+        catch (KeyNotFoundException)
+        {
+            return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel { Detail = "Group not found" });
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to move property {PropertyId} for case {CaseId} to group {GroupId}",
+                propertyId, caseId, request.GroupId);
+            return StatusCode(StatusCodes.Status500InternalServerError, new FailureResponseModel
+            {
+                Detail = "Failed to move property"
+            });
+        }
+    }
+
     [HttpDelete("{propertyId:guid}")]
     [ProducesResponseType(typeof(SuccessResponseModel), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -243,7 +324,8 @@ public class SingleCaseAdditionalPropertiesController : LoggedInControllerBase
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<SuccessResponseModel>> DeleteProperty(
         Guid caseId,
-        Guid propertyId)
+        Guid propertyId
+    )
     {
         try
         {
@@ -257,7 +339,8 @@ public class SingleCaseAdditionalPropertiesController : LoggedInControllerBase
 
             Logger.LogInformation(
                 "Deleted property {PropertyId} from case {CaseId} by {CurrentUserId}",
-                propertyId, caseId, user.Id);
+                propertyId, caseId, user.Id
+            );
 
             return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());
         }

@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.Case;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework;
@@ -6,6 +7,7 @@ using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.EntityModels;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.Enumerators;
 using AuxiliumSoftware.AuxiliumServices.Common.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace AuxiliumSoftware.AuxiliumServices.API.Controllers;
 
@@ -44,17 +46,15 @@ public class SingleCaseTodoController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.ManageTodos,
+                "You don't have permission to add todos to this case"
+            );
             if (error != null) return error;
 
-            // check the user's access to the case
-            if (!await _caseDocService.CheckUserAccessAsync(caseId, user!))
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to add todos to this case"
-                });
-            }
+            var assigneeError = await ValidateAssigneeAsync(caseId, request.AssignedTo);
+            if (assigneeError != null) return assigneeError;
 
             // create the todo
             var todo = await _caseDocService.CreateTodoAsync(
@@ -111,23 +111,21 @@ public class SingleCaseTodoController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.ManageTodos,
+                "You don't have permission to update todos for this case"
+            );
             if (error != null) return error;
 
-            // check the user's access to the case
-            if (!await _caseDocService.CheckUserAccessAsync(caseId, user!))
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to update todos for this case"
-                });
-            }
+            var assigneeError = await ValidateAssigneeAsync(caseId, request.AssignedTo);
+            if (assigneeError != null) return assigneeError;
 
             // update the todo
             await _caseDocService.UpdateTodoAsync(
                 caseId: caseId,
                 todoId: todoId,
-                actorUserId: user.Id,
+                actorUserId: user!.Id,
                 summary: request.Summary,
                 description: request.Description,
                 priority: request.Priority,
@@ -142,7 +140,7 @@ public class SingleCaseTodoController : LoggedInControllerBase
                 await _caseDocService.UpdateTodoStatusAsync(
                     caseId: caseId,
                     todoId: todoId,
-                    actorUserId: user.Id,
+                    actorUserId: user!.Id,
                     newStatus: request.Status.Value,
                     completedBy: request.Status == TodoStatusEnum.Completed ? user!.Id : null,
                     completionNotes: request.CompletionNote
@@ -175,31 +173,18 @@ public class SingleCaseTodoController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.ManageTodos,
+                "Only case workers and admins can delete todos"
+            );
             if (error != null) return error;
-
-            // check the user's access to the case
-            var caseDoc = await _caseDocService.GetDocumentAsync(caseId);
-            if (caseDoc == null)
-            {
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" });
-            }
-
-            // only admins and case workers can delete todos
-            var isWorker = caseDoc.Workers?.Any(w => w.UserId == user!.Id) ?? false;
-            if (!user!.IsAdministrator && !isWorker)
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "Only case workers and admins can delete todos"
-                });
-            }
 
             // delete the todo
             await _caseDocService.DeleteTodoAsync(
                 caseId: caseId,
                 todoId: todoId,
-                actorUserId: user.Id
+                actorUserId: user!.Id
             );
 
             return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());
@@ -213,5 +198,25 @@ public class SingleCaseTodoController : LoggedInControllerBase
             this.Logger.LogError(ex, "Failed to delete todo {TodoId}", todoId);
             return StatusCode(StatusCodes.Status500InternalServerError, new FailureResponseModel { Detail = "Failed to delete todo" });
         }
+    }
+
+    private async Task<ActionResult?> ValidateAssigneeAsync(Guid caseId, Guid? assigneeUserId)
+    {
+        if (assigneeUserId == null)
+            return null;
+
+        var isOnCase =
+            await Db.CaseWorkers.AnyAsync(cw => cw.CaseId == caseId && cw.UserId == assigneeUserId) ||
+            await Db.CaseClients.AnyAsync(cc => cc.CaseId == caseId && cc.UserId == assigneeUserId);
+
+        if (!isOnCase)
+        {
+            return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+            {
+                Detail = "Todos can only be assigned to a worker or client on this case"
+            });
+        }
+
+        return null;
     }
 }

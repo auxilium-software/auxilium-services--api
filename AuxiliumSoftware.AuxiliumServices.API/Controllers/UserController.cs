@@ -3,6 +3,7 @@ using AuxiliumSoftware.AuxiliumServices.API.Common.Utilities;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.User;
 using AuxiliumSoftware.AuxiliumServices.API.Models.UserStatistic;
+using AuxiliumSoftware.AuxiliumServices.API.Mappers;
 using AuxiliumSoftware.AuxiliumServices.Common.Configuration;
 using AuxiliumSoftware.AuxiliumServices.Common.DataTransferObjects;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework;
@@ -17,6 +18,8 @@ using AuxiliumSoftware.AuxiliumServices.Common.Utilities;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
+using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Misc;
 
 namespace AuxiliumSoftware.AuxiliumServices.API.Controllers;
 
@@ -25,6 +28,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers;
 [Tags("Users")]
 public class UserController : LoggedInControllerBase
 {
+    private const int MaxPageSize = 100;
+
     private readonly IUserDocumentService _userDocService;
     private readonly IMessageQueueProducer _messageQueue;
 
@@ -61,145 +66,54 @@ public class UserController : LoggedInControllerBase
             var (user, error) = await GetCurrentUserAsync();
             if (error != null) return error;
 
-            IQueryable<UserEntityModel> query;
+            page = Math.Max(1, page);
+            pageSize = Math.Clamp(pageSize, 1, MaxPageSize);
 
-            if (user!.IsAdministrator)
-            {
-                // admins see all users
-                query = Db.Users.Include(u => u.AdditionalProperties);
-            }
-            else
-            {
-                // non-admins see users they share cases with
-                query = Db.Users
-                    .Include(u => u.AdditionalProperties)
-                    .Where(u =>
-                        // users they're a client with
-                        Db.CaseClients.Any(
-                            cc => cc.UserId == user.Id
-                            && Db.CaseClients.Any(
-                                cc2 => cc2.CaseId == cc.CaseId
-                                && cc2.UserId == u.Id
-                            )
-                        )
-                        // -OR- users they're a worker with
-                        || Db.CaseWorkers.Any(
-                            cw => cw.UserId == user.Id
-                            && Db.CaseWorkers.Any(
-                                cw2 => cw2.CaseId == cw.CaseId
-                                && cw2.UserId == u.Id
-                            )
-                        )
-                        // -OR- themselves
-                        || u.Id == user.Id
-                    )
-                    .Distinct();
-            }
+            var query = AccessPolicy.WhereViewerHas(
+                Db.Users.AsQueryable(),
+                user!,
+                UserCapabilityEnum.ViewBasic
+            );
 
-            // apply search filter
             if (!string.IsNullOrEmpty(search))
             {
+                var canSearchContact = AccessPolicy.HasGlobalUserCapability(user!, UserCapabilityEnum.ViewContact);
+                var canSearchAddress = AccessPolicy.HasGlobalUserCapability(user!, UserCapabilityEnum.ViewAddress);
+
+                // postcodes are stored normalised (upper case, single spaces), so match on the same shape
+                var postcodeSearch = UserDetailsUtilities.NormalisePostcode(search) ?? search;
+
                 query = query.Where(u =>
                     (u.FullName != null && u.FullName.Contains(search))
-                    || u.EmailAddress.Contains(search)
+                    || (canSearchContact && u.EmailAddress != null && u.EmailAddress.Contains(search))
+                    || (canSearchContact && u.TelephoneNumber != null && u.TelephoneNumber.Contains(search))
+                    || (canSearchAddress && u.Postcode != null && u.Postcode.Contains(postcodeSearch))
                 );
             }
 
-            // apply sorting
+            if (string.Equals(sortBy, "email", StringComparison.OrdinalIgnoreCase)
+                && !AccessPolicy.HasGlobalUserCapability(user!, UserCapabilityEnum.ViewContact))
+            {
+                sortBy = "fullName";
+            }
+
             query = ControllerUtilities.ApplySortingForUsers(query, sortBy, sortOrder);
 
             var total = await query.CountAsync();
             var totalPages = (int)Math.Ceiling(total / (double)pageSize);
 
             var users = await query
+                .Include(u => u.AdditionalProperties)
+                .Include(u => u.Files)
+                .AsSplitQuery()
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
                 .ToListAsync();
 
-            // build response models
-            var userResponses = new List<UserResponseModel>();
-
-            foreach (var userDoc in users)
-            {
-                if (user.IsAdministrator)
-                {
-                    // admins get all data including additional properties
-                    var additionalProperties = userDoc.AdditionalProperties?
-                        .ToDictionary(
-                            p => p.Id.ToString(),
-                            p => new AdditionalPropertySubStructureDTO
-                            {
-                                Id = p.Id,
-                                CreatedAt = p.CreatedAtUtc,
-                                CreatedBy = p.CreatedByUserId,
-                                UpdatedAt = p.LastUpdatedAtUtc,
-                                LastUpdatedBy = p.LastUpdatedByUserId,
-                                DisplayName = p.DisplayName,
-                                Content = p.Content,
-                                ContentType = p.ContentType
-                            }
-                        ) ?? new Dictionary<string, AdditionalPropertySubStructureDTO>();
-
-                    userResponses.Add(new UserResponseModel
-                    {
-                        ID = userDoc.Id,
-                        CreatedAt = userDoc.CreatedAtUtc,
-                        CreatedBy = userDoc.CreatedByUserId,
-                        LastUpdatedAt = userDoc.LastUpdatedAtUtc,
-                        LastUpdatedBy = userDoc.LastUpdatedByUserId,
-
-                        EmailAddress = userDoc.EmailAddress,
-                        FullName = userDoc.FullName ?? string.Empty,
-                        FullAddress = userDoc.FullAddress ?? string.Empty,
-                        TelephoneNumber = userDoc.TelephoneNumber ?? string.Empty,
-                        Gender = userDoc.Gender ?? string.Empty,
-                        DateOfBirth = userDoc.DateOfBirth,
-                        LanguagePreference = userDoc.LanguagePreference,
-
-                        AdditionalProperties = additionalProperties,
-                        Files = new List<string>(),
-
-                        HowDidYouFindOutAboutOurService = userDoc.HowDidYouFindOutAboutOurService ?? string.Empty,
-
-                        IsEmailVerified = userDoc.HasEmailAddressBeenVerified,
-                        AllowLogin = userDoc.AllowLogin,
-                        IsAdministrator = userDoc.IsAdministrator,
-                        IsCaseWorkerManager = userDoc.IsCaseWorkerManager,
-                        IsCaseWorker = userDoc.IsCaseWorker
-                    });
-                }
-                else
-                {
-                    // non-admins get redacted data
-                    userResponses.Add(new UserResponseModel
-                    {
-                        ID = userDoc.Id,
-                        CreatedAt = userDoc.CreatedAtUtc,
-                        CreatedBy = userDoc.CreatedByUserId,
-                        LastUpdatedAt = null,
-                        LastUpdatedBy = null,
-
-                        EmailAddress = "[REDACTED]",
-                        FullName = userDoc.FullName ?? string.Empty,
-                        FullAddress = "[REDACTED]",
-                        TelephoneNumber = "[REDACTED]",
-                        Gender = "[REDACTED]",
-                        DateOfBirth = null,
-                        LanguagePreference = "[REDACTED]",
-
-                        AdditionalProperties = new Dictionary<string, AdditionalPropertySubStructureDTO>(),
-                        Files = new List<string>(),
-
-                        HowDidYouFindOutAboutOurService = "[REDACTED]",
-
-                        IsEmailVerified = null,
-                        AllowLogin = null,
-                        IsAdministrator = null,
-                        IsCaseWorkerManager = null,
-                        IsCaseWorker = null
-                    });
-                }
-            }
+            var accessByUser = await AccessPolicy.GetUserAccessManyAsync(user!, users.Select(u => u.Id));
+            var userResponses = users
+                .Select(u => ControllerUtilities.UserMapToUserResponseModel(u, accessByUser[u.Id]))
+                .ToList();
 
             var response = new PaginatedUsersResponseModel
             {
@@ -354,10 +268,6 @@ public class UserController : LoggedInControllerBase
                 CreatedByUserId = user.Id,
                 EmailAddress = request.EmailAddress,
                 FullName = request.FullName,
-                FullAddress = "",
-                TelephoneNumber = "",
-                Gender = "",
-                DateOfBirth = new DateOnly(),
                 LanguagePreference = request.LanguagePreference,
                 PasswordHash = string.Empty, // no password yet - set via token
                 AllowLogin = false,          // locked until password is set
@@ -367,7 +277,6 @@ public class UserController : LoggedInControllerBase
                 IsAdministrator = false,
                 IsCaseWorker = false,
                 IsCaseWorkerManager = false,
-                HowDidYouFindOutAboutOurService = ""
             };
 
             Db.Users.Add(newUser);
@@ -420,7 +329,8 @@ public class UserController : LoggedInControllerBase
                 userId, newUser.EmailAddress, user.Id
             );
 
-            return StatusCode(StatusCodes.Status201Created, ControllerUtilities.UserMapToUserResponseModel(newUser, true));
+            var newUserAccess = await AccessPolicy.GetUserAccessAsync(user, newUser.Id) ?? UserAccess.None;
+            return StatusCode(StatusCodes.Status201Created, ControllerUtilities.UserMapToUserResponseModel(newUser, newUserAccess));
         }
         catch (Exception ex)
         {
@@ -432,3 +342,4 @@ public class UserController : LoggedInControllerBase
         }
     }
 }
+

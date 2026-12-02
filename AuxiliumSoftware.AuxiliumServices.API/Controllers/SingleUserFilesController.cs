@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Common.Utilities;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.File;
@@ -43,22 +44,12 @@ public class SingleUserFilesController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireUserCapabilityAsync(
+                userId,
+                UserCapabilityEnum.UploadFiles,
+                "You don't have permission to upload files to this user"
+            );
             if (error != null) return error;
-
-            var targetUser = await Db.Users.FirstOrDefaultAsync(u => u.Id == userId);
-            if (targetUser == null)
-            {
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "User not found" });
-            }
-
-            if (!await CanUploadToUser(user!, userId))
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to upload files to this user"
-                });
-            }
 
             if (request.File == null || request.File.Length == 0)
             {
@@ -111,16 +102,12 @@ public class SingleUserFilesController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (_, _, error) = await RequireUserCapabilityAsync(
+                userId,
+                UserCapabilityEnum.ViewFiles,
+                "You don't have permission to access this user's files"
+            );
             if (error != null) return error;
-
-            if (!await _fileService.CheckUserFileAccessAsync(fileId, user!))
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to access this file"
-                });
-            }
 
             var fileMetadata = await _fileService.GetUserFileMetadataAsync(fileId);
             if (fileMetadata == null)
@@ -161,16 +148,12 @@ public class SingleUserFilesController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (_, _, error) = await RequireUserCapabilityAsync(
+                userId,
+                UserCapabilityEnum.ViewFiles,
+                "You don't have permission to access this user's files"
+            );
             if (error != null) return error;
-
-            if (!await _fileService.CheckUserFileAccessAsync(fileId, user!))
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You don't have permission to access this file"
-                });
-            }
 
             var fileMetadata = await _fileService.GetUserFileMetadataAsync(fileId);
             if (fileMetadata == null)
@@ -218,7 +201,11 @@ public class SingleUserFilesController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, _, error) = await RequireUserCapabilityAsync(
+                userId,
+                UserCapabilityEnum.DeleteFiles,
+                "Only file owners and administrators can delete files"
+            );
             if (error != null) return error;
 
             var fileMetadata = await _fileService.GetUserFileMetadataAsync(fileId);
@@ -232,20 +219,11 @@ public class SingleUserFilesController : LoggedInControllerBase
                 return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "File not found for this user" });
             }
 
-            // only the file owner or admins can delete
-            if (!user!.IsAdministrator && user.Id != fileMetadata.UserId)
-            {
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "Only file owners and administrators can delete files"
-                });
-            }
-
             await _fileService.DeleteUserFileAsync(fileId);
 
             Logger.LogInformation(
                 "Deleted file {FileId} from user {UserId} by {DeletedBy}",
-                fileId, userId, user.Id
+                fileId, userId, user!.Id
             );
 
             return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());
@@ -255,44 +233,5 @@ public class SingleUserFilesController : LoggedInControllerBase
             Logger.LogError(ex, "Failed to delete file {FileId} from user {UserId}", fileId, userId);
             return StatusCode(StatusCodes.Status500InternalServerError, new FailureResponseModel { Detail = "Failed to delete file" });
         }
-    }
-
-    /// <summary>
-    /// Checks whether the current user can upload files to the target user.
-    /// - Users can upload to themselves
-    /// - Administrators can upload to anyone
-    /// - Case workers can upload to clients on their cases
-    /// - Case worker managers can upload to clients or workers on their cases
-    /// </summary>
-    private async Task<bool> CanUploadToUser(
-        UserEntityModel currentUser, Guid targetUserId)
-    {
-        if (currentUser.Id == targetUserId)
-            return true;
-
-        if (currentUser.IsAdministrator)
-            return true;
-
-        if (currentUser.IsCaseWorker)
-        {
-            var hasAccess = await Db.Cases
-                .Where(c => c.Workers!.Any(w => w.UserId == currentUser.Id))
-                .AnyAsync(c => c.Clients!.Any(cl => cl.UserId == targetUserId));
-
-            if (hasAccess) return true;
-        }
-
-        if (currentUser.IsCaseWorkerManager)
-        {
-            var hasAccess = await Db.Cases
-                .Where(c => c.Workers!.Any(w => w.UserId == currentUser.Id))
-                .AnyAsync(c =>
-                    c.Clients!.Any(cl => cl.UserId == targetUserId) ||
-                    c.Workers!.Any(w => w.UserId == targetUserId));
-
-            if (hasAccess) return true;
-        }
-
-        return false;
     }
 }

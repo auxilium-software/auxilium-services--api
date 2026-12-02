@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Common.Utilities;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.File;
@@ -62,21 +63,12 @@ public class SingleUserController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, access, error) = await RequireUserCapabilityAsync(
+                userId,
+                UserCapabilityEnum.ViewBasic,
+                "You may not access this user."
+            );
             if (error != null) return error;
-
-            UserEntityModel targetUser = Db.Users.FirstOrDefault(u => u.Id == userId);
-            if (targetUser == null)
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel
-                {
-                    Detail = "The targeted User does not exist."
-                });
-
-            if (await ControllerUtilities.HasUserGotConnectionToUser(Db, user!, targetUser) == false)
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You may not access this user."
-                });
 
             var userDoc = await Db.Users
                 .Include(u => u.AdditionalProperties)
@@ -88,8 +80,8 @@ public class SingleUserController : LoggedInControllerBase
                 return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "User not found" });
             }
 
-            var response = ControllerUtilities.UserMapToUserResponseModel(userDoc, user!.IsAdministrator);
-            await ControllerUtilities.EnrichEnumPropertiesAsync(response.AdditionalProperties, _dataEnumeratorService, user.LanguagePreference);
+            var response = ControllerUtilities.UserMapToUserResponseModel(userDoc, access!);
+            await ControllerUtilities.EnrichEnumPropertiesAsync(response.AdditionalProperties, _dataEnumeratorService, user!.LanguagePreference);
             return StatusCode(StatusCodes.Status200OK, response);
         }
         catch (Exception ex)
@@ -116,21 +108,18 @@ public class SingleUserController : LoggedInControllerBase
     {
         try
         {
-            var (user, error) = await GetCurrentUserAsync();
+            var (user, access, error) = await RequireUserCapabilityAsync(
+                userId,
+                UserCapabilityEnum.ViewBasic,
+                "You may not modify this user."
+            );
             if (error != null) return error;
 
-            UserEntityModel targetUser = Db.Users.FirstOrDefault(u => u.Id == userId);
-            if (targetUser == null)
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel
-                {
-                    Detail = "The targeted User does not exist."
-                });
-
-            if (await ControllerUtilities.HasUserGotConnectionToUser(Db, user!, targetUser) == false)
-                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
-                {
-                    Detail = "You may not access this user."
-                });
+            // each field needs its own capability (details vs preferences)
+            if (!access!.HasAll(request.RequiredCapabilities()))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel { Detail = "You may not modify these details for this user." });
+            }
 
             var totpError = await RequireTotpAsync(user!.Id);
             if (totpError != null) return totpError;
@@ -146,10 +135,10 @@ public class SingleUserController : LoggedInControllerBase
             }
 
             // apply changes only for fields that were provided
-            if (request.FullName != null && request.FullName != userDoc.FullName)
+            var (changedFields, validationError) = await UserDetailsUtilities.ApplyDetailsAsync(userDoc, request, user!.Id, _userDocService);
+            if (validationError != null)
             {
-                var oldValue = userDoc.FullName;
-                userDoc.FullName = request.FullName;
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel { Detail = validationError });
             }
 
             /*
@@ -174,35 +163,17 @@ public class SingleUserController : LoggedInControllerBase
             }
             */
 
-            if (request.TelephoneNumber != null && request.TelephoneNumber != userDoc.TelephoneNumber)
-                userDoc.TelephoneNumber = request.TelephoneNumber;
+            if (changedFields.Count > 0)
+            {
+                await Db.SaveChangesAsync();
 
-            if (request.FullAddress != null && request.FullAddress != userDoc.FullAddress)
-                userDoc.FullAddress = request.FullAddress;
+                Logger.LogInformation(
+                    "User {UserId} updated by user {ActorId} ({ChangedFields})",
+                    userId, user.Id, string.Join(", ", changedFields)
+                );
+            }
 
-            if (request.Gender != null && request.Gender != userDoc.Gender)
-                userDoc.Gender = request.Gender;
-
-            if (request.DateOfBirth.HasValue && request.DateOfBirth.Value != userDoc.DateOfBirth)
-                userDoc.DateOfBirth = request.DateOfBirth.Value;
-
-            if (request.LanguagePreference != null && request.LanguagePreference != userDoc.LanguagePreference)
-                userDoc.LanguagePreference = request.LanguagePreference;
-
-            if (request.HowDidYouFindOutAboutOurService != null && request.HowDidYouFindOutAboutOurService != userDoc.HowDidYouFindOutAboutOurService)
-                userDoc.HowDidYouFindOutAboutOurService = request.HowDidYouFindOutAboutOurService;
-
-            userDoc.LastUpdatedAtUtc = DateTime.UtcNow;
-            userDoc.LastUpdatedByUserId = user!.Id;
-
-            await Db.SaveChangesAsync();
-
-            Logger.LogInformation(
-                "User {UserId} updated by admin {AdminId}",
-                userId, user.Id
-            );
-
-            var response = ControllerUtilities.UserMapToUserResponseModel(userDoc, true);
+            var response = ControllerUtilities.UserMapToUserResponseModel(userDoc, access!);
             await ControllerUtilities.EnrichEnumPropertiesAsync(response.AdditionalProperties, _dataEnumeratorService, user.LanguagePreference);
             return StatusCode(StatusCodes.Status200OK, response);
         }
@@ -216,3 +187,4 @@ public class SingleUserController : LoggedInControllerBase
         }
     }
 }
+

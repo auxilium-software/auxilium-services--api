@@ -27,8 +27,25 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.UserRegistration
         public required string TelephoneNumber { get; init; }
 
         [Required]
-        [JsonPropertyName("fullAddress")]
-        public required string FullAddress { get; init; }
+        [JsonPropertyName("addressLine1")]
+        public required string AddressLine1 { get; init; }
+
+        [JsonPropertyName("addressLine2")]
+        public string? AddressLine2 { get; init; }
+
+        [Required]
+        [JsonPropertyName("town")]
+        public required string Town { get; init; }
+
+        [JsonPropertyName("county")]
+        public string? County { get; init; }
+
+        [Required]
+        [JsonPropertyName("postcode")]
+        public required string Postcode { get; init; }
+
+        [JsonPropertyName("country")]
+        public string? Country { get; init; }
 
         [Required]
         [JsonPropertyName("gender")]

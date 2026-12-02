@@ -1,4 +1,7 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Models;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Misc;
+using AuxiliumSoftware.AuxiliumServices.API.Common.Authorisation.Services;
+using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.Common.Configuration;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.EntityModels;
@@ -22,6 +25,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases
         protected readonly IWebApplicationFirewallService Waf;
         protected readonly ILogger Logger;
         protected readonly ITotpService TotpService;
+
+        protected IAccessPolicyService AccessPolicy => HttpContext.RequestServices.GetRequiredService<IAccessPolicyService>();
 
         /**
          * Constructor for LoggedInControllerBase
@@ -159,6 +164,57 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases
             }
 
             return (user, null);
+        }
+
+
+
+
+        protected async Task<(UserEntityModel? user, CaseAccess? access, ActionResult? error)> RequireCaseCapabilityAsync(
+            Guid caseId,
+            CaseCapabilityEnum capability,
+            string forbiddenDetail
+        )
+        {
+            var (user, error) = await GetCurrentUserAsync();
+            if (error != null) return (null, null, error);
+
+            var access = await AccessPolicy.GetCaseAccessAsync(user!, caseId);
+            if (access == null || !access.Has(CaseCapabilityEnum.ViewSummary))
+            {
+                return (null, null, StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Case not found" }));
+            }
+
+            if (!access.Has(capability))
+            {
+                Logger.LogWarning("User {UserId} lacks {Capability} on case {CaseId}", user!.Id, capability, caseId);
+                return (null, null, StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel { Detail = forbiddenDetail }));
+            }
+
+            return (user, access, null);
+        }
+
+        protected async Task<(UserEntityModel? user, UserAccess? access, ActionResult? error)> RequireUserCapabilityAsync(
+            Guid targetUserId,
+            UserCapabilityEnum capability,
+            string forbiddenDetail
+        )
+        {
+            var (user, error) = await GetCurrentUserAsync();
+            if (error != null) return (null, null, error);
+
+            var access = await AccessPolicy.GetUserAccessAsync(user!, targetUserId);
+            if (access == null || !access.Has(UserCapabilityEnum.ViewBasic))
+            {
+                return (null, null, StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "User not found" }));
+            }
+
+            if (!access.Has(capability))
+            {
+                Logger.LogWarning("User {UserId} lacks {Capability} on user {TargetUserId}", user!.Id, capability, targetUserId);
+                return (null, null, StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel { Detail = forbiddenDetail }));
+            }
+
+            return (user, access, null);
         }
 
 

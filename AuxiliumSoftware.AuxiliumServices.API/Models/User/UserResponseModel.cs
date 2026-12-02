@@ -40,24 +40,46 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.User
         public required string FullName { get; set; }
 
         [Required]
-        [JsonPropertyName("fullAddress")]
-        public required string FullAddress { get; set; }
+        [JsonPropertyName("languagePreference")]
+        public required string LanguagePreference { get; set; }
+
+
 
         [Required]
         [JsonPropertyName("telephoneNumber")]
         public required string TelephoneNumber { get; set; }
 
-        [Required]
-        [JsonPropertyName("gender")]
-        public required string Gender { get; set; }
-
-        [Required]
+        /// <summary>
+        /// ISO 8601 date (yyyy-MM-dd), or null if unknown or not visible to the viewer.
+        /// </summary>
         [JsonPropertyName("dateOfBirth")]
         public required DateOnly? DateOfBirth { get; set; }
 
+
+
         [Required]
-        [JsonPropertyName("languagePreference")]
-        public required string LanguagePreference { get; set; }
+        [JsonPropertyName("addressLine1")]
+        public required string AddressLine1 { get; set; }
+
+        [Required]
+        [JsonPropertyName("addressLine2")]
+        public required string AddressLine2 { get; set; }
+
+        [Required]
+        [JsonPropertyName("town")]
+        public required string Town { get; set; }
+
+        [Required]
+        [JsonPropertyName("county")]
+        public required string County { get; set; }
+
+        [Required]
+        [JsonPropertyName("postcode")]
+        public required string Postcode { get; set; }
+
+        [Required]
+        [JsonPropertyName("country")]
+        public required string Country { get; set; }
 
 
 
@@ -72,11 +94,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.User
 
 
         [Required]
-        [JsonPropertyName("howDidYouFindOutAboutOurService")]
-        public required string? HowDidYouFindOutAboutOurService { get; set; }
-
-        [Required]
-        [JsonPropertyName("isAdmin")]
+        [JsonPropertyName("isAdministrator")]
         public required bool? IsAdministrator { get; set; }
 
         [Required]
@@ -94,5 +112,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.User
         [Required]
         [JsonPropertyName("isEmailVerified")]
         public required bool? IsEmailVerified { get; set; }
+        [JsonPropertyName("onboardingCompletedAt")]
+        public DateTime? OnboardingCompletedAt { get; set; }
     }
 }
