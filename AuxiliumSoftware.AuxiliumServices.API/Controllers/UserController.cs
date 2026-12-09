@@ -32,6 +32,7 @@ public class UserController : LoggedInControllerBase
 
     private readonly IUserDocumentService _userDocService;
     private readonly IMessageQueueProducer _messageQueue;
+    private readonly IPasswordService _passwordService;
 
     public UserController(
         ISystemSettingsService systemSettingsService,
@@ -42,12 +43,14 @@ public class UserController : LoggedInControllerBase
         ITotpService totpService,
 
         IUserDocumentService userDocService,
-        IMessageQueueProducer messageQueue
+        IMessageQueueProducer messageQueue,
+        IPasswordService passwordService
         )
         : base(systemSettingsService, configuration, db, waf, logger, totpService)
     {
         _userDocService = userDocService;
         _messageQueue = messageQueue;
+        _passwordService = passwordService;
     }
 
     [HttpGet("")]
@@ -282,9 +285,8 @@ public class UserController : LoggedInControllerBase
             Db.Users.Add(newUser);
 
             // generate password-set token
-            var rawTokenBytes = RandomNumberGenerator.GetBytes(32);
-            var rawToken = Convert.ToBase64String(rawTokenBytes);
-            var tokenHash = Convert.ToBase64String(SHA256.HashData(rawTokenBytes));
+            // must come from PasswordService so it matches HashToken() in set-initial-password
+            var (rawToken, tokenHash) = _passwordService.GeneratePasswordSetToken();
 
             var passwordToken = new PasswordSetTokenEntityModel
             {

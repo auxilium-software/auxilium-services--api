@@ -25,6 +25,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
         private readonly IUserDocumentService _userDocService;
         private readonly IMessageQueueProducer _messageQueue;
         private readonly IMessageQueueProducer _messageQueueProducer;
+        private readonly IPasswordService _passwordService;
 
         public SingleUserAdministrativeOperationsController(
             ISystemSettingsService systemSettingsService,
@@ -36,13 +37,15 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
             ITotpService totpService,
 
             IUserDocumentService userDocService,
-            IMessageQueueProducer messageQueueProducer
+            IMessageQueueProducer messageQueueProducer,
+            IPasswordService passwordService
             )
             : base(systemSettingsService, configuration, db, waf, logger, totpService)
         {
             _userDocService = userDocService;
             _messageQueue = messageQueue;
             _messageQueueProducer = messageQueueProducer;
+            _passwordService = passwordService;
         }
 
 
@@ -401,10 +404,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
             foreach (var t in oldTokens)
                 t.UsedAtUtc = DateTime.UtcNow;
 
-            // generate raw token bytes - store the hash, send the raw token
-            var rawTokenBytes = RandomNumberGenerator.GetBytes(32);
-            var rawToken = Convert.ToBase64String(rawTokenBytes);
-            var tokenHash = Convert.ToBase64String(SHA256.HashData(rawTokenBytes));
+            // must come from PasswordService so it matches HashToken() in set-initial-password
+            var (rawToken, tokenHash) = _passwordService.GeneratePasswordSetToken();
 
             var token = new PasswordSetTokenEntityModel
             {
@@ -467,10 +468,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
             foreach (var t in oldTokens)
                 t.UsedAt = DateTime.UtcNow;
 
-            // generate raw token bytes - store the hash, send the raw token
-            var rawTokenBytes = RandomNumberGenerator.GetBytes(32);
-            var rawToken = Convert.ToBase64String(rawTokenBytes);
-            var tokenHash = Convert.ToBase64String(SHA256.HashData(rawTokenBytes));
+            // must come from PasswordService so it matches HashToken() in set-initial-password
+            var (rawToken, tokenHash) = _passwordService.GeneratePasswordSetToken();
 
             var token = new PasswordSetTokenEntityModel
             {

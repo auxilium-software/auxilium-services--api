@@ -928,10 +928,8 @@ public class AuthenticationController : ControllerBase
             foreach (var t in oldTokens)
                 t.UsedAtUtc = DateTime.UtcNow;
 
-            // generate raw token bytes - store the hash, send the raw token
-            var rawTokenBytes = RandomNumberGenerator.GetBytes(32);
-            var rawToken = Convert.ToBase64String(rawTokenBytes);
-            var tokenHash = Convert.ToBase64String(SHA256.HashData(rawTokenBytes));
+            // must come from PasswordService so it matches HashToken() in set-initial-password
+            var (rawToken, tokenHash) = _passwordService.GeneratePasswordSetToken();
 
             _db.UserPasswordSetTokens.Add(new PasswordSetTokenEntityModel
             {
