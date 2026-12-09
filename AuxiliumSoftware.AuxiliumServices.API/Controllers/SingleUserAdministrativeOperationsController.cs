@@ -6,6 +6,7 @@ using AuxiliumSoftware.AuxiliumServices.API.Models.User;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.EntityModels;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.Common.Enumerators;
 using AuxiliumSoftware.AuxiliumServices.Common.Messaging.Interfaces;
 using AuxiliumSoftware.AuxiliumServices.Common.Messaging.Models;
 using AuxiliumSoftware.AuxiliumServices.Common.Messaging.Models.Enumerators;
@@ -420,7 +421,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
             Db.UserPasswordSetTokens.Add(token);
             await Db.SaveChangesAsync();
 
-            // queue the email
+            // queue the email - keys must match the PasswordReset template in the task runner
+            var portalBaseUrl = await SystemSettings.GetStringAsync(SystemSettingKeyEnum.Instance_Navigation_PortalBaseUrl);
             await _messageQueue.PublishAsync(new EmailQueueMessage
             {
                 TargetUserId = target.Id,
@@ -429,9 +431,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
                 Priority = EmailPriorityEnum.High,
                 TemplateData = new Dictionary<string, string>
                 {
-                    ["fullName"] = target.FullName,
-                    ["resetToken"] = rawToken,
-                    ["expiryHours"] = "72",
+                    ["reset_link"] = $"{portalBaseUrl}/set-initial-password?token={Uri.EscapeDataString(rawToken)}",
+                    ["expiry_hours"] = "72",
                 }
             });
 

@@ -853,11 +853,133 @@ public class AuthenticationController : ControllerBase
 
 
 
+    // how long a self-service reset link stays valid, and the minimum gap between reset emails to the same account
+    private const int SelfServicePasswordResetExpiryHours = 2;
+    private static readonly TimeSpan SelfServicePasswordResetCooldown = TimeSpan.FromMinutes(5);
+
+    [AllowAnonymous]
+    [HttpPost("forgot-password")]
+    [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult> ForgotPassword(
+        [FromBody] ForgotPasswordRequestModel request)
+    {
+        // always the same response whether or not the address matches an account, so this can't be used to enumerate users
+        var genericResponse = StatusCode(StatusCodes.Status200OK, new { success = true });
+
+        try
+        {
+            if (string.IsNullOrEmpty(request.RecaptchaToken))
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                {
+                    Detail = "reCAPTCHA token is required"
+                });
+            }
+
+            var clientIp = HttpContext.Connection.RemoteIpAddress?.ToString();
+            var captchaPassed = await _captchaService.VerifyRecaptchaAsync(request.RecaptchaToken, clientIp);
+            if (!captchaPassed)
+            {
+                // matches login: logged, not enforced. the per-account cooldown below limits email spam
+                _logger.LogWarning("Forgot password: reCAPTCHA verification failed - NOT enforced (IP {ClientIp})", clientIp);
+            }
+
+            var emailAddress = request.EmailAddress.Trim();
+            var user = await _db.Users.FirstOrDefaultAsync(u => u.EmailAddress == emailAddress);
+
+            if (user == null)
+            {
+                _logger.LogInformation("Forgot password: no user with the supplied email address (IP {ClientIp})", clientIp);
+                return genericResponse;
+            }
+
+            // blocked accounts (and admin-created accounts still waiting on their welcome link) can't self-serve a reset,
+            // otherwise setting the password would let them back in
+            if (!user.AllowLogin)
+            {
+                _logger.LogWarning("Forgot password: user {UserId} is not allowed to log in, no reset sent", user.Id);
+                return genericResponse;
+            }
+
+            if (user.DeletionRequested)
+            {
+                _logger.LogWarning("Forgot password: user {UserId} has requested deletion, no reset sent", user.Id);
+                return genericResponse;
+            }
+
+            var cooldownStart = DateTime.UtcNow - SelfServicePasswordResetCooldown;
+            var recentlySent = await _db.UserPasswordSetTokens.AnyAsync(t =>
+                t.UserId == user.Id &&
+                t.Reason == PasswordSetTokenReasonEnum.PasswordReset &&
+                t.CreatedAtUtc > cooldownStart);
+
+            if (recentlySent)
+            {
+                _logger.LogInformation("Forgot password: reset for user {UserId} already sent recently, skipping", user.Id);
+                return genericResponse;
+            }
+
+            // invalidate any existing unused tokens for this user
+            var oldTokens = await _db.UserPasswordSetTokens
+                .Where(t => t.UserId == user.Id && !t.UsedAtUtc.HasValue)
+                .ToListAsync();
+            foreach (var t in oldTokens)
+                t.UsedAtUtc = DateTime.UtcNow;
+
+            // generate raw token bytes - store the hash, send the raw token
+            var rawTokenBytes = RandomNumberGenerator.GetBytes(32);
+            var rawToken = Convert.ToBase64String(rawTokenBytes);
+            var tokenHash = Convert.ToBase64String(SHA256.HashData(rawTokenBytes));
+
+            _db.UserPasswordSetTokens.Add(new PasswordSetTokenEntityModel
+            {
+                Id = Guid.NewGuid(),
+                CreatedAtUtc = DateTime.UtcNow,
+                CreatedByUserId = user.Id,
+                UserId = user.Id,
+                TokenHash = tokenHash,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(SelfServicePasswordResetExpiryHours),
+                UsedAtUtc = null,
+                Reason = PasswordSetTokenReasonEnum.PasswordReset,
+            });
+
+            await _db.SaveChangesAsync();
+
+            var portalBaseUrl = await _systemSettings.GetStringAsync(SystemSettingKeyEnum.Instance_Navigation_PortalBaseUrl);
+            await _messageQueueProducer.PublishAsync(new EmailQueueMessage
+            {
+                TargetUserId = user.Id,
+                Subject = "Password Reset",
+                TemplateName = "PasswordReset",
+                Priority = EmailPriorityEnum.High,
+                TemplateData = new Dictionary<string, string>
+                {
+                    ["reset_link"] = $"{portalBaseUrl}/set-initial-password?token={Uri.EscapeDataString(rawToken)}",
+                    ["expiry_hours"] = SelfServicePasswordResetExpiryHours.ToString(CultureInfo.InvariantCulture),
+                }
+            });
+
+            _logger.LogInformation("Self-service password reset token generated for user {UserId} (IP {ClientIp})", user.Id, clientIp);
+
+            return genericResponse;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error during forgot password request");
+            return StatusCode(StatusCodes.Status500InternalServerError, new FailureResponseModel
+            {
+                Detail = "An error occurred while requesting a password reset"
+            });
+        }
+    }
+
+
     [AllowAnonymous]
     [HttpPost("set-initial-password")]
     [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult> SetPassword(
     [FromBody] InitialSetPasswordRequestModel request)
@@ -882,9 +1004,10 @@ public class AuthenticationController : ControllerBase
                     !t.UsedAtUtc.HasValue &&
                     t.ExpiresAtUtc > DateTime.UtcNow);
 
+            // 400 rather than 401 - the portal's BFF treats any 401 as an expired session and bounces to /login
             if (token == null)
             {
-                return StatusCode(StatusCodes.Status401Unauthorized, new FailureResponseModel
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
                 {
                     Detail = "Invalid or expired token"
                 });
@@ -893,9 +1016,9 @@ public class AuthenticationController : ControllerBase
             var user = token.User;
             if (user == null)
             {
-                return StatusCode(StatusCodes.Status401Unauthorized, new FailureResponseModel
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
                 {
-                    Detail = "Invalid token"
+                    Detail = "Invalid or expired token"
                 });
             }
 
@@ -910,8 +1033,16 @@ public class AuthenticationController : ControllerBase
             // hash and set the new password
             var normalised = _passwordService.NormalisePassword(request.RawPassword, request.PasswordSha512);
             user.PasswordHash = _passwordService.HashPassword(normalised);
-            user.AllowLogin = true;
             user.MustChangePassword = false;
+
+            // only a new account's first password unlocks login - a reset must not undo an admin block
+            if (token.Reason == PasswordSetTokenReasonEnum.NewAccount)
+                user.AllowLogin = true;
+
+            // sign out everywhere else - the old password may be why they're resetting
+            var refreshTokens = _db.UserRefreshTokens.Where(rt => rt.CreatedByUserId == user.Id);
+            _db.UserRefreshTokens.RemoveRange(refreshTokens);
+
             user.LastUpdatedAtUtc = DateTime.UtcNow;
             user.LastUpdatedByUserId = user.Id;
 
