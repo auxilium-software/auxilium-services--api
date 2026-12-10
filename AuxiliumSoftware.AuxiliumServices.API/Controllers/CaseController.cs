@@ -50,9 +50,19 @@ public class CaseController : LoggedInControllerBase
     {
         try
         {
-            // only case workers can create cases
-            var (user, error) = await RequireCaseWorkerAsync();
+            var (user, error) = await GetCurrentUserAsync();
             if (error != null) return error;
+
+            var createdAsWorker = request.CreatedAs == CaseCreatorRoleEnum.Worker;
+
+            if (createdAsWorker && !AccessPolicy.IsEligibleCaseWorker(user!))
+            {
+                this.Logger.LogWarning("User {UserId} attempted to create a case as a worker without being staff", user!.Id);
+                return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
+                {
+                    Detail = "Only case workers, case worker managers, or administrators can create a case as its worker"
+                });
+            }
 
             var now = DateTime.UtcNow;
 
@@ -72,15 +82,35 @@ public class CaseController : LoggedInControllerBase
             //TODO: don't use EF directly here
             Db.Cases.Add(caseEntity);
 
-            var creatorAssignment = new CaseWorkerEntityModel
+            var clients = new List<CaseClientEntityModel>();
+            var workers = new List<CaseWorkerEntityModel>();
+
+            if (createdAsWorker)
             {
-                Id = UUIDUtilities.GenerateV5(DatabaseObjectTypeEnum.Case_Worker),
-                CaseId = caseEntity.Id,
-                UserId = user.Id,
-                CreatedByUserId = user.Id,
-                CreatedAtUtc = now
-            };
-            Db.CaseWorkers.Add(creatorAssignment);
+                var workerAssignment = new CaseWorkerEntityModel
+                {
+                    Id = UUIDUtilities.GenerateV5(DatabaseObjectTypeEnum.Case_Worker),
+                    CaseId = caseEntity.Id,
+                    UserId = user.Id,
+                    CreatedByUserId = user.Id,
+                    CreatedAtUtc = now
+                };
+                Db.CaseWorkers.Add(workerAssignment);
+                workers.Add(workerAssignment);
+            }
+            else
+            {
+                var clientAssignment = new CaseClientEntityModel
+                {
+                    Id = UUIDUtilities.GenerateV5(DatabaseObjectTypeEnum.Case_Client),
+                    CaseId = caseEntity.Id,
+                    UserId = user.Id,
+                    CreatedByUserId = user.Id,
+                    CreatedAtUtc = now
+                };
+                Db.CaseClients.Add(clientAssignment);
+                clients.Add(clientAssignment);
+            }
 
             await this._caseDocService.WriteToAuditLog(
                 actorUserId: user.Id,
@@ -91,7 +121,7 @@ public class CaseController : LoggedInControllerBase
             await this._caseDocService.WriteToAuditLog(
                 actorUserId: user.Id,
                 caseId: caseEntity.Id,
-                entityType: CaseEntityTypeEnum.Case_Worker,
+                entityType: createdAsWorker ? CaseEntityTypeEnum.Case_Worker : CaseEntityTypeEnum.Case_Client,
                 actionType: AuditLogActionTypeEnum.Assignment,
                 entityId: user.Id
             );
@@ -100,8 +130,8 @@ public class CaseController : LoggedInControllerBase
 
             this.Logger.LogInformation("Created case {CaseId} by user {UserId}", caseEntity.Id, user.Id);
 
-            caseEntity.Clients = new List<CaseClientEntityModel>();
-            caseEntity.Workers = new List<CaseWorkerEntityModel> { creatorAssignment };
+            caseEntity.Clients = clients;
+            caseEntity.Workers = workers;
 
             var access = AccessPolicy.GetCaseAccess(user, caseEntity);
             var response = ControllerUtilities.CaseMapToCaseResponseModel(caseEntity, access);

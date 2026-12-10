@@ -12,5 +12,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.Case
         [Required]
         [JsonPropertyName("description")]
         public required string Description { get; init; }
+
+        [JsonPropertyName("createdAs")]
+        public CaseCreatorRoleEnum CreatedAs { get; init; } = CaseCreatorRoleEnum.Client;
     }
 }
