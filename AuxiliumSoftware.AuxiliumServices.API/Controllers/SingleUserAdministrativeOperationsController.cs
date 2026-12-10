@@ -26,19 +26,21 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
         private readonly IMessageQueueProducer _messageQueue;
         private readonly IMessageQueueProducer _messageQueueProducer;
         private readonly IPasswordService _passwordService;
+        private readonly IFileDocumentService _fileService;
 
         public SingleUserAdministrativeOperationsController(
             ISystemSettingsService systemSettingsService,
             IConfiguration configuration,
             AuxiliumDbContext db,
             IWebApplicationFirewallService waf,
-            ILogger<SingleUserController> logger,
+            ILogger<SingleUserAdministrativeOperationsController> logger,
             IMessageQueueProducer messageQueue,
             ITotpService totpService,
 
             IUserDocumentService userDocService,
             IMessageQueueProducer messageQueueProducer,
-            IPasswordService passwordService
+            IPasswordService passwordService,
+            IFileDocumentService fileService
             )
             : base(systemSettingsService, configuration, db, waf, logger, totpService)
         {
@@ -46,6 +48,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
             _messageQueue = messageQueue;
             _messageQueueProducer = messageQueueProducer;
             _passwordService = passwordService;
+            _fileService = fileService;
         }
 
 
@@ -315,8 +318,10 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
 
         [HttpDelete("")]
         [ProducesResponseType(StatusCodes.Status204NoContent)]
+        [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status400BadRequest)]
         [ProducesResponseType(StatusCodes.Status403Forbidden)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
+        [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status409Conflict)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<ActionResult> DeleteUser(Guid userId)
         {
@@ -340,39 +345,76 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
                     });
                 }
 
-                var userDoc = await Db.Users
-                    .Include(u => u.AdditionalProperties)
-                    .Include(u => u.Files)
-                    .FirstOrDefaultAsync(u => u.Id == userId);
-
-                if (userDoc == null)
+                var targetExists = await Db.Users.AnyAsync(u => u.Id == userId);
+                if (!targetExists)
                 {
                     return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "Target User not found" });
                 }
 
-                // remove additional properties first
-                if (userDoc.AdditionalProperties != null && userDoc.AdditionalProperties.Any())
+                var blockers = await GetUserDeletionBlockersAsync(userId);
+                if (blockers.Count > 0)
                 {
-                    Db.RemoveRange(userDoc.AdditionalProperties);
+                    return StatusCode(StatusCodes.Status409Conflict, new FailureResponseModel
+                    {
+                        Detail = $"This user cannot be deleted because other records still depend on them: {string.Join("; ", blockers)}."
+                    });
                 }
 
-                Db.Users.Remove(userDoc);
+                var actorUserId = user.Id;
+                var strategy = Db.Database.CreateExecutionStrategy();
 
-                await this._userDocService.WriteToAuditLog(
-                    actorUserId: user.Id,
-                    targetUserId: userDoc.Id,
-                    entityType: UserEntityTypeEnum.User,
-                    actionType: AuditLogActionTypeEnum.Deletion
-                );
+                await strategy.ExecuteAsync(async () =>
+                {
+                    Db.ChangeTracker.Clear();
+                    await using var transaction = await Db.Database.BeginTransactionAsync();
 
-                await Db.SaveChangesAsync();
+                    await Db.Log_UserModificationEvents
+                        .Where(e => e.UserId == userId)
+                        .ExecuteDeleteAsync();
+                    await Db.UserWemwbsAssessments
+                        .Where(w => w.UserId == userId)
+                        .ExecuteDeleteAsync();
+
+                    var fileIds = await Db.UserFiles
+                        .Where(f => f.UserId == userId)
+                        .Select(f => f.Id)
+                        .ToListAsync();
+                    foreach (var fileId in fileIds)
+                    {
+                        await _fileService.DeleteUserFileAsync(fileId);
+                    }
+
+                    var userDoc = await Db.Users.FirstOrDefaultAsync(u => u.Id == userId);
+                    if (userDoc != null)
+                    {
+                        Db.Users.Remove(userDoc);
+                    }
+
+                    await _userDocService.WriteToAuditLog(
+                        actorUserId: actorUserId,
+                        targetUserId: actorUserId,
+                        entityType: UserEntityTypeEnum.User,
+                        entityId: userId,
+                        actionType: AuditLogActionTypeEnum.Deletion
+                    );
+
+                    await Db.SaveChangesAsync();
+                    await transaction.CommitAsync();
+                });
 
                 Logger.LogWarning(
-                    "User {UserId} ({Email}) deleted by admin {AdminId}",
-                    userId, userDoc.EmailAddress, user.Id
+                    "User {UserId} deleted by admin {AdminId}",
+                    userId, actorUserId
                 );
 
                 return StatusCode(StatusCodes.Status204NoContent);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return StatusCode(StatusCodes.Status409Conflict, new FailureResponseModel
+                {
+                    Detail = "This user was changed while they were being deleted. Please try again."
+                });
             }
             catch (Exception ex)
             {
@@ -556,7 +598,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
                     PreviousValue = e.PreviousValue,
                     NewValue = e.NewValue,
 
-                    Description = BuildDescription(e.Action, e.EntityType, e.PropertyName, e.PreviousValue, e.NewValue)
+                    Description = BuildDescription(e.Action, e.EntityType, e.UserId, e.EntityId, e.PropertyName, e.PreviousValue, e.NewValue)
                 }).ToList();
 
                 return StatusCode(StatusCodes.Status200OK, result);
@@ -581,9 +623,32 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
 
 
 
+        private async Task<List<string>> GetUserDeletionBlockersAsync(Guid userId)
+        {
+            var counts = new (string Description, int Count)[]
+            {
+                ("cases they are a client on",                      await Db.CaseClients.CountAsync(c => c.UserId == userId)),
+                ("cases they are a worker on",                      await Db.CaseWorkers.CountAsync(w => w.UserId == userId)),
+                ("case messages they sent",                         await Db.CaseMessages.CountAsync(m => m.SenderUserId == userId)),
+                ("case audit log entries they made",                await Db.Log_CaseModificationEvents.CountAsync(e => e.CreatedByUserId == userId)),
+                ("audit log entries they made about other users",   await Db.Log_UserModificationEvents.CountAsync(e => e.CreatedByUserId == userId && e.UserId != userId)),
+                ("wellbeing assessments they made for other users", await Db.UserWemwbsAssessments.CountAsync(w => w.CreatedByUserId == userId && w.UserId != userId)),
+                ("case merges they carried out",                    await Db.Log_CaseMergeEvents.CountAsync(e => e.CreatedByUserId == userId)),
+                ("user merges they carried out or were part of",    await Db.Log_UserMergeEvents.CountAsync(e => e.CreatedByUserId == userId || e.SurvivorUserId == userId || e.TombstoneUserId == userId)),
+                ("users merged into them",                          await Db.Users.CountAsync(u => u.MergedIntoUserId == userId)),
+            };
+
+            return counts
+                .Where(c => c.Count > 0)
+                .Select(c => $"{c.Description} ({c.Count})")
+                .ToList();
+        }
+
         private static string BuildDescription(
             AuditLogActionTypeEnum action,
             UserEntityTypeEnum entityType,
+            Guid targetUserId,
+            Guid? entityId,
             string? propertyName,
             string? oldValue,
             string? newValue
@@ -600,6 +665,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
             return action switch
             {
                 AuditLogActionTypeEnum.Creation => $"Created {entity}",
+                AuditLogActionTypeEnum.Deletion when entityType == UserEntityTypeEnum.User && entityId != null && entityId != targetUserId
+                    => $"Deleted another {entity} ({entityId})",
                 AuditLogActionTypeEnum.Deletion => $"Deleted {entity}",
                 AuditLogActionTypeEnum.Upload => $"Uploaded {entity}",
                 AuditLogActionTypeEnum.View => $"Viewed {entity}",
