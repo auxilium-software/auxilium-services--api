@@ -32,6 +32,10 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.Case
 
 
         [Required]
+        [JsonPropertyName("customReference")]
+        public required string? CustomReference { get; init; }
+
+        [Required]
         [JsonPropertyName("title")]
         public required string Title { get; init; }
 

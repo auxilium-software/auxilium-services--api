@@ -196,6 +196,7 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
                 LastUpdatedAt = caseEntity.LastUpdatedAtUtc,
                 LastUpdatedBy = canSeeInternal ? caseEntity.LastUpdatedByUserId : null,
 
+                CustomReference = canSeeInternal ? caseEntity.CustomReference : null,
                 Title = caseEntity.Title,
                 Description = caseEntity.Description,
                 Status = caseEntity.Status,
@@ -354,5 +355,3 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
         }
     }
 }
-
-

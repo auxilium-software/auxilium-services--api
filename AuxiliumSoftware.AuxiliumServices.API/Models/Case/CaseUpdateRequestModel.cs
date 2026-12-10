@@ -7,6 +7,9 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.Case
 {
     public class CaseUpdateRequestModel
     {
+        [JsonPropertyName("customReference")]
+        public string? CustomReference { get; init; }
+
         [JsonPropertyName("title")]
         public string? Title { get; init; }
 

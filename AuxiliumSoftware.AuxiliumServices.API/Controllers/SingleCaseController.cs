@@ -134,6 +134,9 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
                 }
 
                 // apply updates
+                if (request.CustomReference != null)
+                    caseEntity.CustomReference = string.IsNullOrWhiteSpace(request.CustomReference) ? null : request.CustomReference.Trim();
+
                 if (request.Title != null)
                     caseEntity.Title = request.Title;
 

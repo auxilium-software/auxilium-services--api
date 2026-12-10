@@ -223,6 +223,7 @@ public class CaseController : LoggedInControllerBase
             if (!string.IsNullOrEmpty(search))
             {
                 query = query.Where(c =>
+                    (c.CustomReference ?? "").Contains(search) ||
                     (c.Title ?? "").Contains(search) ||
                     (c.Description ?? "").Contains(search));
             }
@@ -255,7 +256,8 @@ public class CaseController : LoggedInControllerBase
         var totalPages = (int)Math.Ceiling(total / (double)pageSize);
 
         var cases = await query
-            .Include(c => c.Clients)
+            .Include(c => c.Clients!)
+                .ThenInclude(cl => cl.User)
             .Include(c => c.Workers)
             .Include(c => c.Files)
             .Include(c => c.Messages)
