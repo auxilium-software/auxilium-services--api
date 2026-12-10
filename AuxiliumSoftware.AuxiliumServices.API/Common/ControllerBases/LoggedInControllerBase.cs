@@ -5,6 +5,7 @@ using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.Common.Configuration;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.EntityModels;
+using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.Enumerators;
 using AuxiliumSoftware.AuxiliumServices.Common.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -138,6 +139,16 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases
                 return StatusCode(403, new FailureResponseModel
                 {
                     Detail = "Administrator privileges required, this incident has been reported."
+                });
+            }
+
+            if (!user.TotpEnabled
+                && await SystemSettings.GetBoolAsync(SystemSettingKeyEnum.Policies_Totp_RequireForAdministrators))
+            {
+                Logger.LogWarning("Administrator {UserId} attempted admin action without TOTP set up", user.Id);
+                return StatusCode(403, new FailureResponseModel
+                {
+                    Detail = "Administrators must set up two-factor authentication (TOTP) before using admin functions."
                 });
             }
 

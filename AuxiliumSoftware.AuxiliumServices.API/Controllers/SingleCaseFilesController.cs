@@ -191,16 +191,14 @@ public class SingleCaseFilesController : LoggedInControllerBase
                 return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "File content not found" });
             }
 
-            var contentType = fileMetadata.ContentType ?? "application/octet-stream";
-            var disposition = FileUtilities.IsScriptCapable(contentType) ? "attachment" : "inline";
-            var safeName = Path.GetFileName(fileMetadata.Filename).Replace("\"", "");
+            var (contentType, inline) = FileUtilities.GetRenderContentType(fileMetadata.ContentType);
 
             Response.Headers.Append("Accept-Ranges",            "bytes");
             Response.Headers.Append("Content-Length",           fileBytes.Length.ToString());
             Response.Headers.Append("Cache-Control",            "private, max-age=3600");
             Response.Headers.Append("X-Content-Type-Options",   "nosniff");
             Response.Headers.Append("Content-Security-Policy",  "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-            Response.Headers.Append("Content-Disposition",      $"{disposition}; filename=\"{safeName}\"");
+            Response.Headers.Append("Content-Disposition",      FileUtilities.BuildContentDisposition(inline, fileMetadata.Filename));
 
             return File(fileBytes, contentType);
         }

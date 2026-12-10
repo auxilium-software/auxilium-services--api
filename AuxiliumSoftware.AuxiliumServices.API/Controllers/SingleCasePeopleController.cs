@@ -53,10 +53,42 @@ public class SingleCasePeopleController : LoggedInControllerBase
             );
             if (error != null) return error;
 
-            var targetExists = await Db.Users.AnyAsync(u => u.Id == request.UserID);
-            if (!targetExists)
+            var target = await Db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == request.UserID);
+            if (target == null)
             {
                 return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel { Detail = "That user does not exist" });
+            }
+
+            if (AccessPolicy.IsEligibleCaseWorker(target))
+            {
+                this.Logger.LogWarning(
+                    "User {UserId} tried to add staff account {TargetId} as a client of case {CaseId}",
+                    user!.Id, target.Id, caseId
+                );
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                {
+                    Detail = "Staff accounts can't be added as clients"
+                });
+            }
+
+            if (!user!.IsAdministrator && !user.IsCaseWorkerManager)
+            {
+                var actorId = user.Id;
+                var alreadyActorsClient = await Db.CaseClients.AnyAsync(cc =>
+                    cc.UserId == target.Id &&
+                    Db.CaseWorkers.Any(cw => cw.CaseId == cc.CaseId && cw.UserId == actorId));
+
+                if (!alreadyActorsClient)
+                {
+                    this.Logger.LogWarning(
+                        "User {UserId} tried to add unrelated user {TargetId} as a client of case {CaseId}",
+                        actorId, target.Id, caseId
+                    );
+                    return StatusCode(StatusCodes.Status403Forbidden, new FailureResponseModel
+                    {
+                        Detail = "You can only add people who are already clients on one of your cases. Ask a case worker manager to add anyone else."
+                    });
+                }
             }
 
             var isAlreadyClient = await Db.CaseClients.AnyAsync(cc => cc.CaseId == caseId && cc.UserId == request.UserID);

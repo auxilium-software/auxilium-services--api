@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Models;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Utilities;
+using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.Case;
 using AuxiliumSoftware.AuxiliumServices.API.Models.UserLogin;
 using AuxiliumSoftware.AuxiliumServices.API.Models.UserRefresh;
@@ -11,6 +12,7 @@ using AuxiliumSoftware.AuxiliumServices.Common.Enumerators;
 using AuxiliumSoftware.AuxiliumServices.Common.Messaging.Interfaces;
 using AuxiliumSoftware.AuxiliumServices.Common.Messaging.Models;
 using AuxiliumSoftware.AuxiliumServices.Common.Messaging.Models.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.Common.Policies;
 using AuxiliumSoftware.AuxiliumServices.Common.Services;
 using AuxiliumSoftware.AuxiliumServices.Common.Utilities;
 using Microsoft.AspNetCore.Authorization;
@@ -105,6 +107,22 @@ public class AuthenticationController : ControllerBase
                 });
             }
 
+            if (!Common.Utilities.UserDetailsUtilities.IsSafeEmailAddress(request.EmailAddress))
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                {
+                    Detail = "Please enter a valid email address"
+                });
+            }
+
+            if (!Common.Utilities.UserDetailsUtilities.IsSafeFullName(request.FullName))
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                {
+                    Detail = Common.Utilities.UserDetailsUtilities.FullNameRules
+                });
+            }
+
             if (!Common.Utilities.UserDetailsUtilities.TryParseDateOfBirth(request.DateOfBirth, out var dateOfBirth, out var dateOfBirthError))
             {
                 return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
@@ -119,8 +137,9 @@ public class AuthenticationController : ControllerBase
             await strategy.ExecuteAsync(async () =>
             {
                 // check if user already exists
+                var emailAddress = request.EmailAddress.Trim();
                 var existingUser = await _db.Users
-                    .FirstOrDefaultAsync(u => u.EmailAddress == request.EmailAddress);
+                    .FirstOrDefaultAsync(u => u.EmailAddress == emailAddress);
 
                 if (existingUser != null)
                 {
@@ -132,17 +151,13 @@ public class AuthenticationController : ControllerBase
                 var caseId = UUIDUtilities.GenerateV5(DatabaseObjectTypeEnum.Case);
                 var caseClientId = UUIDUtilities.GenerateV5(DatabaseObjectTypeEnum.Case_Client);
 
-                // hash password
-                var normalised = this._passwordService.NormalisePassword(request.RawPassword, request.PasswordSha512);
-                var passwordHash = _passwordService.HashPassword(normalised);
-
                 // create the user entity
                 var user = new UserEntityModel
                 {
                     Id = userId,
-                    EmailAddress = request.EmailAddress,
-                    PasswordHash = passwordHash,
-                    FullName = request.FullName,
+                    EmailAddress = emailAddress,
+                    PasswordHash = string.Empty,
+                    FullName = request.FullName.Trim(),
                     LanguagePreference = request.LanguagePreference,
                     TelephoneNumber = Common.Utilities.UserDetailsUtilities.NormaliseText(request.TelephoneNumber),
                     DateOfBirth = dateOfBirth,
@@ -155,7 +170,7 @@ public class AuthenticationController : ControllerBase
                     IsAdministrator = false,
                     IsCaseWorker = false,
                     IsCaseWorkerManager = false,
-                    AllowLogin = true,
+                    AllowLogin = false,          // unlocked when they set their password from the emailed link
                     MustChangePassword = false,
                     DeletionRequested = false,
                     HasEmailAddressBeenVerified = false,
@@ -230,6 +245,16 @@ public class AuthenticationController : ControllerBase
                 // save all changes
                 await _db.SaveChangesAsync();
 
+                await PasswordSetLinkUtilities.IssueAsync(
+                    db: _db,
+                    passwordService: _passwordService,
+                    systemSettings: _systemSettings,
+                    messageQueue: _messageQueueProducer,
+                    user: user,
+                    reason: PasswordSetTokenReasonEnum.NewAccount,
+                    actorUserId: userId
+                );
+
                 var portalBaseUrl = await _systemSettings.GetStringAsync(SystemSettingKeyEnum.Instance_Navigation_PortalBaseUrl);
                 foreach (var caseWorkerManagerUser in _db.Users.Where(u => u.IsCaseWorkerManager == true))
                 {
@@ -242,7 +267,7 @@ public class AuthenticationController : ControllerBase
                         Priority = EmailPriorityEnum.Normal,
                         TemplateData = new Dictionary<string, string>
                         {
-                            ["userId"] = user.Id.ToString(),
+                            ["client_user_id"] = user.Id.ToString(),
                             ["view_link"] = $"{portalBaseUrl}/users/{user.Id}",
                         }
                     });
@@ -337,7 +362,22 @@ public class AuthenticationController : ControllerBase
                 });
             }
 
-            var normalised = this._passwordService.NormalisePassword(request.RawPassword, request.PasswordSha512);
+            if (await this._wafService.IsUserBlacklistedAsync(user) != null)
+            {
+                _logger.LogWarning("Login refused: user {UserId} is locked out by the firewall (IP {ClientIp})", user.Id, clientIp);
+                await this._wafService.RecordFailedLoginAsync(
+                    ipAddress: HttpContext.Connection.RemoteIpAddress,
+                    attemptedEmail: request.EmailAddress,
+                    user: user,
+                    failureReason: LoginAttemptFailureReasonEnum.AccountLocked
+                );
+                return StatusCode(StatusCodes.Status401Unauthorized, new FailureResponseModel
+                {
+                    Detail = "Invalid credentials"
+                });
+            }
+
+            var normalised = this._passwordService.NormalisePassword(request.RawPassword, null);
 
             var isLegacyBCrypt =
                 user.PasswordHash.StartsWith("$2a$") ||
@@ -507,8 +547,11 @@ public class AuthenticationController : ControllerBase
                 throw new UnauthorizedAccessException("TOTP not configured for this account");
             }
 
+            await EnsureSecondFactorMayBeAttemptedAsync(user);
+
             if (!(await _totpService.ValidateUserTotpAsync(user.Id, request.TotpCode)))
             {
+                await RecordSecondFactorFailureAsync(user);
                 throw new UnauthorizedAccessException("Invalid TOTP code");
             }
 
@@ -572,6 +615,8 @@ public class AuthenticationController : ControllerBase
                     throw new UnauthorizedAccessException("Account blocked from logging in by the Auxilium IT department.");
                 }
 
+                await EnsureSecondFactorMayBeAttemptedAsync(user);
+
                 // hash the provided recovery code and look for a match
                 var codeHash = HashingUtilities.SHA256Hash(request.RecoveryCode);
 
@@ -583,6 +628,7 @@ public class AuthenticationController : ControllerBase
 
                 if (recoveryCode == null)
                 {
+                    await RecordSecondFactorFailureAsync(user);
                     throw new UnauthorizedAccessException("Invalid recovery code");
                 }
 
@@ -598,6 +644,12 @@ public class AuthenticationController : ControllerBase
                     "User {UserId} completed MFA login using recovery code {CodeId}",
                     user.Id,
                     recoveryCode.Id
+                );
+
+                await this._wafService.RecordSuccessfulLoginAsync(
+                    ipAddress: HttpContext.Connection.RemoteIpAddress,
+                    email: user.EmailAddress,
+                    user: user
                 );
             });
 
@@ -660,8 +712,17 @@ public class AuthenticationController : ControllerBase
                 });
             }
 
+            if (!user.AllowLogin || await this._wafService.IsUserBlacklistedAsync(user) != null)
+            {
+                return StatusCode(StatusCodes.Status401Unauthorized, new FailureResponseModel { Detail = "Invalid session" });
+            }
+
+            var passwordPolicyError = await CheckPasswordPolicyAsync(request.RawPassword);
+            if (passwordPolicyError != null)
+                return passwordPolicyError;
+
             // hash and set the new password
-            var normalised = _passwordService.NormalisePassword(request.RawPassword, request.PasswordSha512);
+            var normalised = _passwordService.NormalisePassword(request.RawPassword, null);
             user.PasswordHash = _passwordService.HashPassword(normalised);
             user.MustChangePassword = false;
             user.LastUpdatedAtUtc = DateTime.UtcNow;
@@ -731,6 +792,14 @@ public class AuthenticationController : ControllerBase
             }
 
             var user = refreshToken.CreatedByUser;
+
+            if (!user.AllowLogin || user.MustChangePassword || await this._wafService.IsUserBlacklistedAsync(user) != null)
+            {
+                this._db.UserRefreshTokens.Remove(refreshToken);
+                await this._db.SaveChangesAsync();
+                this._logger.LogWarning("Refresh refused for user {UserId}: account blocked, locked or must change password", user.Id);
+                throw new UnauthorizedAccessException("Invalid or expired refresh token");
+            }
 
             // create new access and refresh tokens
             var userData = new Dictionary<string, object>
@@ -853,10 +922,6 @@ public class AuthenticationController : ControllerBase
 
 
 
-    // how long a self-service reset link stays valid, and the minimum gap between reset emails to the same account
-    private const int SelfServicePasswordResetExpiryHours = 2;
-    private static readonly TimeSpan SelfServicePasswordResetCooldown = TimeSpan.FromMinutes(5);
-
     [AllowAnonymous]
     [HttpPost("forgot-password")]
     [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
@@ -909,55 +974,21 @@ public class AuthenticationController : ControllerBase
                 return genericResponse;
             }
 
-            var cooldownStart = DateTime.UtcNow - SelfServicePasswordResetCooldown;
-            var recentlySent = await _db.UserPasswordSetTokens.AnyAsync(t =>
-                t.UserId == user.Id &&
-                t.Reason == PasswordSetTokenReasonEnum.PasswordReset &&
-                t.CreatedAtUtc > cooldownStart);
+            var result = await PasswordSetLinkUtilities.IssueAsync(
+                db: _db,
+                passwordService: _passwordService,
+                systemSettings: _systemSettings,
+                messageQueue: _messageQueueProducer,
+                user: user,
+                reason: PasswordSetTokenReasonEnum.PasswordReset,
+                actorUserId: user.Id
+            );
 
-            if (recentlySent)
+            if (result == PasswordSetLinkUtilities.IssueResult.CoolingDown)
             {
                 _logger.LogInformation("Forgot password: reset for user {UserId} already sent recently, skipping", user.Id);
                 return genericResponse;
             }
-
-            // invalidate any existing unused tokens for this user
-            var oldTokens = await _db.UserPasswordSetTokens
-                .Where(t => t.UserId == user.Id && !t.UsedAtUtc.HasValue)
-                .ToListAsync();
-            foreach (var t in oldTokens)
-                t.UsedAtUtc = DateTime.UtcNow;
-
-            // must come from PasswordService so it matches HashToken() in set-initial-password
-            var (rawToken, tokenHash) = _passwordService.GeneratePasswordSetToken();
-
-            _db.UserPasswordSetTokens.Add(new PasswordSetTokenEntityModel
-            {
-                Id = Guid.NewGuid(),
-                CreatedAtUtc = DateTime.UtcNow,
-                CreatedByUserId = user.Id,
-                UserId = user.Id,
-                TokenHash = tokenHash,
-                ExpiresAtUtc = DateTime.UtcNow.AddHours(SelfServicePasswordResetExpiryHours),
-                UsedAtUtc = null,
-                Reason = PasswordSetTokenReasonEnum.PasswordReset,
-            });
-
-            await _db.SaveChangesAsync();
-
-            var portalBaseUrl = await _systemSettings.GetStringAsync(SystemSettingKeyEnum.Instance_Navigation_PortalBaseUrl);
-            await _messageQueueProducer.PublishAsync(new EmailQueueMessage
-            {
-                TargetUserId = user.Id,
-                Subject = "Password Reset",
-                TemplateName = "PasswordReset",
-                Priority = EmailPriorityEnum.High,
-                TemplateData = new Dictionary<string, string>
-                {
-                    ["reset_link"] = $"{portalBaseUrl}/set-initial-password?token={Uri.EscapeDataString(rawToken)}",
-                    ["expiry_hours"] = SelfServicePasswordResetExpiryHours.ToString(CultureInfo.InvariantCulture),
-                }
-            });
 
             _logger.LogInformation("Self-service password reset token generated for user {UserId} (IP {ClientIp})", user.Id, clientIp);
 
@@ -984,13 +1015,17 @@ public class AuthenticationController : ControllerBase
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(request.RawPassword) && string.IsNullOrWhiteSpace(request.PasswordSha512))
+            if (string.IsNullOrWhiteSpace(request.RawPassword))
             {
                 return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
                 {
                     Detail = "A password must be provided"
                 });
             }
+
+            var passwordPolicyError = await CheckPasswordPolicyAsync(request.RawPassword);
+            if (passwordPolicyError != null)
+                return passwordPolicyError;
 
             // hash the incoming token to match against stored hash
             var tokenHash = _passwordService.HashToken(request.Token);
@@ -1029,9 +1064,11 @@ public class AuthenticationController : ControllerBase
                 t.UsedAtUtc = DateTime.UtcNow;
 
             // hash and set the new password
-            var normalised = _passwordService.NormalisePassword(request.RawPassword, request.PasswordSha512);
+            var normalised = _passwordService.NormalisePassword(request.RawPassword, null);
             user.PasswordHash = _passwordService.HashPassword(normalised);
             user.MustChangePassword = false;
+
+            user.HasEmailAddressBeenVerified = true;
 
             // only a new account's first password unlocks login - a reset must not undo an admin block
             if (token.Reason == PasswordSetTokenReasonEnum.NewAccount)
@@ -1069,6 +1106,76 @@ public class AuthenticationController : ControllerBase
             });
         }
     }
+
+    private const int MaximumSecondFactorFailuresPerWindow = 5;
+
+    private async Task EnsureSecondFactorMayBeAttemptedAsync(UserEntityModel user)
+    {
+        if (await this._wafService.IsUserBlacklistedAsync(user) != null)
+        {
+            _logger.LogWarning("Second factor refused: user {UserId} is locked out by the firewall", user.Id);
+            throw new UnauthorizedAccessException("Invalid or expired MFA session");
+        }
+
+        var windowStart = DateTime.UtcNow.AddSeconds(-this._configuration.JWT.MfaTokenExpirationInSeconds);
+        var recentFailures = await _db.Log_LoginAttempts.CountAsync(a =>
+            a.TargetUserId == user.Id &&
+            !a.WasLoginSuccessful &&
+            a.FailureReason == LoginAttemptFailureReasonEnum.InvalidPassword &&
+            a.CreatedAtUtc >= windowStart);
+
+        if (recentFailures >= MaximumSecondFactorFailuresPerWindow)
+        {
+            _logger.LogWarning("Second factor refused: too many wrong codes for user {UserId}", user.Id);
+            throw new UnauthorizedAccessException("Too many incorrect codes, please log in again later");
+        }
+    }
+
+    private async Task RecordSecondFactorFailureAsync(UserEntityModel user)
+    {
+        var clientIp = HttpContext.Connection.RemoteIpAddress;
+
+        _db.Log_LoginAttempts.Add(new LogLoginAttemptEventEntityModel
+        {
+            Id = Guid.NewGuid(),
+            CreatedAtUtc = DateTime.UtcNow,
+            ClientIpAddress = clientIp != null ? this._wafService.NormaliseIpAddress(clientIp) : "unknown",
+            AttemptedEmailAddress = user.EmailAddress,
+            TargetUserId = user.Id,
+            WasLoginSuccessful = false,
+            WasBlockedByWaf = false,
+            FailureReason = LoginAttemptFailureReasonEnum.InvalidPassword,
+        });
+        await _db.SaveChangesAsync();
+
+        _logger.LogWarning("Wrong second-factor code for user {UserId} (IP {ClientIp})", user.Id, clientIp);
+
+        await this._wafService.ApplyLockoutIfNeededAsync(user);
+    }
+
+
+
+    private async Task<ActionResult?> CheckPasswordPolicyAsync(string? rawPassword)
+    {
+        if (string.IsNullOrEmpty(rawPassword))
+        {
+            return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+            {
+                Detail = "A password must be provided"
+            });
+        }
+
+        var (isValid, errors) = await PasswordPolicy.Validate(_systemSettings, rawPassword);
+        if (isValid)
+            return null;
+
+        return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+        {
+            Detail = string.Join(". ", errors) + "."
+        });
+    }
+
+
 
     private static string BuiltInDisplayName(string canonicalName)
     {

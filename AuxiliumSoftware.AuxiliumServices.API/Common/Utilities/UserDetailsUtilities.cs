@@ -16,6 +16,41 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
         [GeneratedRegex(@"\s+")]
         private static partial Regex WhitespaceRunRegex();
 
+        public const int MaximumFullNameLength = 200;
+        public const int MaximumEmailAddressLength = 254;
+
+        public const string FullNameRules =
+            "Full name must be 1 to 200 characters and cannot contain < or > or control characters";
+
+        [GeneratedRegex(@"[<>\p{Cc}\u202A-\u202E\u2066-\u2069]")]
+        private static partial Regex UnsafeNameCharacterRegex();
+
+        [GeneratedRegex(@"^[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?)+$")]
+        private static partial Regex SafeEmailAddressRegex();
+
+
+
+        public static bool IsSafeFullName(string? value)
+        {
+            var normalised = NormaliseText(value);
+            if (normalised == null || normalised.Length > MaximumFullNameLength)
+                return false;
+
+            return !UnsafeNameCharacterRegex().IsMatch(normalised);
+        }
+
+        public static bool IsSafeEmailAddress(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return false;
+
+            var trimmed = value.Trim();
+            if (trimmed.Length > MaximumEmailAddressLength)
+                return false;
+
+            return SafeEmailAddressRegex().IsMatch(trimmed);
+        }
+
 
 
         public static string? NormaliseText(string? value)
@@ -68,6 +103,9 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
             // validate everything up front so a bad field doesn't leave a half-applied update
             if (request.FullName != null && NormaliseText(request.FullName) == null)
                 return (new List<string>(), "Full name cannot be empty");
+
+            if (request.FullName != null && !IsSafeFullName(request.FullName))
+                return (new List<string>(), FullNameRules);
 
             if (request.LanguagePreference != null && NormaliseText(request.LanguagePreference) == null)
                 return (new List<string>(), "Language preference cannot be empty");

@@ -72,11 +72,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.UserRegistration
         [JsonPropertyName("emailAddress")]
         public required string EmailAddress { get; init; }
 
-        [JsonPropertyName("rawPassword")]
-        public string? RawPassword { get; init; }
-        
-        [JsonPropertyName("passwordSha512")]
-        public string? PasswordSha512 { get; set; }
+        // no password here: registration emails a set-password link instead (see PasswordSetLinkUtilities),
+        // so a password is never sent through, or stored by, the portal's form system
 
         [Required]
         [JsonPropertyName("caseTitle")]

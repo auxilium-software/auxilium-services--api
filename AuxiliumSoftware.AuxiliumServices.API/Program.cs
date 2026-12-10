@@ -135,10 +135,37 @@ builder.Services.AddAuthorization();
 
 
 
+var trustedProxies = builder.Configuration.GetSection("API:TrustedProxies").Get<string[]>() ?? [];
+var trustedNetworks = builder.Configuration.GetSection("API:TrustedNetworks").Get<string[]>() ?? [];
+
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownProxies.Add(IPAddress.Parse("127.0.0.1"));
+
+    options.ForwardLimit = 1;
+
+    options.KnownProxies.Clear();
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Add(IPAddress.Loopback);
+    options.KnownProxies.Add(IPAddress.IPv6Loopback);
+
+    foreach (var proxy in trustedProxies)
+    {
+        if (!IPAddress.TryParse(proxy.Trim(), out var address))
+            throw new InvalidOperationException($"Configuration value 'API->TrustedProxies' contains an invalid IP address: '{proxy}'");
+
+        options.KnownProxies.Add(address);
+        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            options.KnownProxies.Add(address.MapToIPv6());
+    }
+
+    foreach (var network in trustedNetworks)
+    {
+        if (!System.Net.IPNetwork.TryParse(network.Trim(), out var parsed))
+            throw new InvalidOperationException($"Configuration value 'API->TrustedNetworks' contains an invalid CIDR range: '{network}'");
+
+        options.KnownIPNetworks.Add(parsed);
+    }
 });
 
 

@@ -250,9 +250,27 @@ public class UserController : LoggedInControllerBase
             var totpError = await RequireTotpAsync(user!.Id);
             if (totpError != null) return totpError;
 
+            if (!UserDetailsUtilities.IsSafeEmailAddress(request.EmailAddress))
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                {
+                    Detail = "Please enter a valid email address"
+                });
+            }
+
+            if (!UserDetailsUtilities.IsSafeFullName(request.FullName))
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                {
+                    Detail = UserDetailsUtilities.FullNameRules
+                });
+            }
+
+            var emailAddress = request.EmailAddress.Trim();
+
             // check for existing email
             var emailExists = await Db.Users
-                .AnyAsync(u => u.EmailAddress == request.EmailAddress);
+                .AnyAsync(u => u.EmailAddress == emailAddress);
 
             if (emailExists)
             {
@@ -269,8 +287,8 @@ public class UserController : LoggedInControllerBase
                 Id = userId,
                 CreatedAtUtc = DateTime.UtcNow,
                 CreatedByUserId = user.Id,
-                EmailAddress = request.EmailAddress,
-                FullName = request.FullName,
+                EmailAddress = emailAddress,
+                FullName = UserDetailsUtilities.NormaliseText(request.FullName)!,
                 LanguagePreference = request.LanguagePreference,
                 PasswordHash = string.Empty, // no password yet - set via token
                 AllowLogin = false,          // locked until password is set
