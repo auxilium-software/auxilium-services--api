@@ -81,22 +81,41 @@ public class SingleCaseFilesController : LoggedInControllerBase
                 fileMetadata.Id, fileBytes.Length, caseId
             );
 
-            return StatusCode(StatusCodes.Status201Created, new FileDetailsResponseModel
-            {
-                Id = fileMetadata.Id,
-                Filename = fileMetadata.Filename,
-                ContentType = fileMetadata.ContentType,
-                Hash = fileMetadata.Hash,
-                Size = fileMetadata.Size,
-                CreatedAt = fileMetadata.CreatedAtUtc,
-                CreatedBy = fileMetadata.CreatedByUserId,
-                Description = fileMetadata.Description ?? string.Empty
-            });
+            return StatusCode(StatusCodes.Status201Created, MapToResponseModel(fileMetadata));
         }
         catch (Exception ex)
         {
             this.Logger.LogError(ex, "Failed to upload file to case {CaseId}", caseId);
             return StatusCode(StatusCodes.Status500InternalServerError, new FailureResponseModel { Detail = "Failed to upload file" });
+        }
+    }
+
+    [HttpGet("")]
+    [ProducesResponseType(typeof(List<FileDetailsResponseModel>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<List<FileDetailsResponseModel>>> ListFiles(Guid caseId)
+    {
+        try
+        {
+            var (_, _, error) = await RequireCaseCapabilityAsync(
+                caseId,
+                CaseCapabilityEnum.ViewFiles,
+                "You don't have permission to view files on this case"
+            );
+            if (error != null) return error;
+
+            var files = await _fileService.GetFilesForCaseAsync(caseId);
+
+            return StatusCode(StatusCodes.Status200OK, files
+                .OrderByDescending(f => f.CreatedAtUtc)
+                .Select(MapToResponseModel)
+                .ToList());
+        }
+        catch (Exception ex)
+        {
+            this.Logger.LogError(ex, "Failed to list files for case {CaseId}", caseId);
+            return StatusCode(StatusCodes.Status500InternalServerError, new FailureResponseModel { Detail = "Failed to list files" });
         }
     }
 
@@ -129,17 +148,7 @@ public class SingleCaseFilesController : LoggedInControllerBase
                 return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel { Detail = "File not found in this case" });
             }
 
-            return StatusCode(StatusCodes.Status200OK, new FileDetailsResponseModel
-            {
-                Id = fileMetadata.Id,
-                Filename = fileMetadata.Filename,
-                ContentType = fileMetadata.ContentType,
-                Hash = fileMetadata.Hash,
-                Size = fileMetadata.Size,
-                CreatedAt = fileMetadata.CreatedAtUtc,
-                CreatedBy = fileMetadata.CreatedByUserId,
-                Description = fileMetadata.Description ?? string.Empty
-            });
+            return StatusCode(StatusCodes.Status200OK, MapToResponseModel(fileMetadata));
         }
         catch (Exception ex)
         {
@@ -244,5 +253,20 @@ public class SingleCaseFilesController : LoggedInControllerBase
             this.Logger.LogError(ex, "Failed to delete file {FileId} from case {CaseId}", fileId, caseId);
             return StatusCode(StatusCodes.Status500InternalServerError, new FailureResponseModel { Detail = "Failed to delete file" });
         }
+    }
+
+    private static FileDetailsResponseModel MapToResponseModel(CaseFileEntityModel fileMetadata)
+    {
+        return new FileDetailsResponseModel
+        {
+            Id = fileMetadata.Id,
+            Filename = fileMetadata.Filename,
+            ContentType = fileMetadata.ContentType,
+            Hash = fileMetadata.Hash,
+            Size = fileMetadata.Size,
+            CreatedAt = fileMetadata.CreatedAtUtc,
+            CreatedBy = fileMetadata.CreatedByUserId,
+            Description = fileMetadata.Description ?? string.Empty
+        };
     }
 }

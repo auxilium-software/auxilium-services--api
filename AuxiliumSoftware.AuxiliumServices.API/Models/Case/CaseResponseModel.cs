@@ -59,6 +59,10 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.Case
         [JsonPropertyName("clients")]
         public required List<Guid> Clients { get; init; }
 
+        [Required]
+        [JsonPropertyName("clientSummaries")]
+        public required List<CaseClientSummaryResponseModel> ClientSummaries { get; init; }
+
 
 
         [Required]

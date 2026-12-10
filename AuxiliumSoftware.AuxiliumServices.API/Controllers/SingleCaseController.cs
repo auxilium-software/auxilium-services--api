@@ -67,7 +67,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
                 if (error != null) return error;
 
                 var caseEntity = await Db.Cases
-                    .Include(c => c.Clients)
+                    .Include(c => c.Clients!)
+                        .ThenInclude(cl => cl.User)
                     .Include(c => c.Workers)
                     .Include(c => c.Files)
                     .Include(c => c.Messages)
@@ -122,7 +123,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
                 if (error != null) return error;
 
                 var caseEntity = await Db.Cases
-                    .Include(c => c.Clients)
+                    .Include(c => c.Clients!)
+                        .ThenInclude(cl => cl.User)
                     .Include(c => c.Workers)
                     .FirstOrDefaultAsync(c => c.Id == caseId);
 

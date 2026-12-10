@@ -202,6 +202,15 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
                 Sensitivity = canSeeInternal ? caseEntity.Sensitivity : null,
 
                 Clients = caseEntity.Clients?.Select(c => c.UserId).ToList() ?? new List<Guid>(),
+                ClientSummaries = canSeeInternal
+                    ? caseEntity.Clients?
+                        .Select(c => new CaseClientSummaryResponseModel
+                        {
+                            ID = c.UserId,
+                            FullName = c.User?.FullName,
+                        })
+                        .ToList() ?? new List<CaseClientSummaryResponseModel>()
+                    : new List<CaseClientSummaryResponseModel>(),
                 Workers = caseEntity.Workers?.Select(w => w.UserId).ToList() ?? new List<Guid>(),
 
                 Files = canSeeFiles
@@ -345,4 +354,5 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
         }
     }
 }
+
 
