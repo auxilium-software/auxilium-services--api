@@ -1,4 +1,5 @@
-﻿using AuxiliumSoftware.AuxiliumServices.API.Models;
+﻿using AuxiliumSoftware.AuxiliumServices.API.Common.Utilities;
+using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.Case;
 using AuxiliumSoftware.AuxiliumServices.API.Models.UserLogin;
 using AuxiliumSoftware.AuxiliumServices.API.Models.UserRefresh;
@@ -11,6 +12,7 @@ using AuxiliumSoftware.AuxiliumServices.Common.Enumerators;
 using AuxiliumSoftware.AuxiliumServices.Common.Messaging.Interfaces;
 using AuxiliumSoftware.AuxiliumServices.Common.Messaging.Models;
 using AuxiliumSoftware.AuxiliumServices.Common.Messaging.Models.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.Common.Policies;
 using AuxiliumSoftware.AuxiliumServices.Common.Services;
 using AuxiliumSoftware.AuxiliumServices.Common.Utilities;
 using Microsoft.AspNetCore.Authorization;
@@ -105,6 +107,22 @@ public class AuthenticationController : ControllerBase
                 });
             }
 
+            if (!Common.Utilities.UserDetailsUtilities.IsSafeEmailAddress(request.EmailAddress))
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                {
+                    Detail = "Please enter a valid email address"
+                });
+            }
+
+            if (!Common.Utilities.UserDetailsUtilities.IsSafeFullName(request.FullName))
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                {
+                    Detail = Common.Utilities.UserDetailsUtilities.FullNameRules
+                });
+            }
+
             if (!Common.Utilities.UserDetailsUtilities.TryParseDateOfBirth(request.DateOfBirth, out var dateOfBirth, out var dateOfBirthError))
             {
                 return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
@@ -119,8 +137,9 @@ public class AuthenticationController : ControllerBase
             await strategy.ExecuteAsync(async () =>
             {
                 // check if user already exists
+                var emailAddress = request.EmailAddress.Trim();
                 var existingUser = await _db.Users
-                    .FirstOrDefaultAsync(u => u.EmailAddress == request.EmailAddress);
+                    .FirstOrDefaultAsync(u => u.EmailAddress == emailAddress);
 
                 if (existingUser != null)
                 {
@@ -132,17 +151,13 @@ public class AuthenticationController : ControllerBase
                 var caseId = UUIDUtilities.GenerateV5(DatabaseObjectTypeEnum.Case);
                 var caseClientId = UUIDUtilities.GenerateV5(DatabaseObjectTypeEnum.Case_Client);
 
-                // hash password
-                var normalised = this._passwordService.NormalisePassword(request.RawPassword, request.PasswordSha512);
-                var passwordHash = _passwordService.HashPassword(normalised);
-
                 // create the user entity
                 var user = new UserEntityModel
                 {
                     Id = userId,
-                    EmailAddress = request.EmailAddress,
-                    PasswordHash = passwordHash,
-                    FullName = request.FullName,
+                    EmailAddress = emailAddress,
+                    PasswordHash = string.Empty,
+                    FullName = request.FullName.Trim(),
                     LanguagePreference = request.LanguagePreference,
                     TelephoneNumber = Common.Utilities.UserDetailsUtilities.NormaliseText(request.TelephoneNumber),
                     DateOfBirth = dateOfBirth,
@@ -155,7 +170,7 @@ public class AuthenticationController : ControllerBase
                     IsAdministrator = false,
                     IsCaseWorker = false,
                     IsCaseWorkerManager = false,
-                    AllowLogin = true,
+                    AllowLogin = false,          // unlocked when they set their password from the emailed link
                     MustChangePassword = false,
                     DeletionRequested = false,
                     HasEmailAddressBeenVerified = false,
@@ -230,6 +245,16 @@ public class AuthenticationController : ControllerBase
                 // save all changes
                 await _db.SaveChangesAsync();
 
+                await PasswordSetLinkUtilities.IssueAsync(
+                    db: _db,
+                    passwordService: _passwordService,
+                    systemSettings: _systemSettings,
+                    messageQueue: _messageQueueProducer,
+                    user: user,
+                    reason: PasswordSetTokenReasonEnum.NewAccount,
+                    actorUserId: userId
+                );
+
                 var portalBaseUrl = await _systemSettings.GetStringAsync(SystemSettingKeyEnum.Instance_Navigation_PortalBaseUrl);
                 foreach (var caseWorkerManagerUser in _db.Users.Where(u => u.IsCaseWorkerManager == true))
                 {
@@ -242,7 +267,7 @@ public class AuthenticationController : ControllerBase
                         Priority = EmailPriorityEnum.Normal,
                         TemplateData = new Dictionary<string, string>
                         {
-                            ["userId"] = user.Id.ToString(),
+                            ["client_user_id"] = user.Id.ToString(),
                             ["view_link"] = $"{portalBaseUrl}/users/{user.Id}",
                         }
                     });
@@ -296,7 +321,11 @@ public class AuthenticationController : ControllerBase
             }
 
             var clientIp = HttpContext.Connection.RemoteIpAddress?.ToString();
-            await _captchaService.VerifyRecaptchaAsync(request.RecaptchaToken, clientIp);
+            var captchaPassed = await _captchaService.VerifyRecaptchaAsync(request.RecaptchaToken, clientIp);
+            if (!captchaPassed)
+            {
+                _logger.LogWarning("Login: reCAPTCHA verification failed - NOT enforced (IP {ClientIp})", clientIp);
+            }
 
             var strategy = _db.Database.CreateExecutionStrategy();
             UserLoginResponseModel? response = null;
@@ -305,6 +334,7 @@ public class AuthenticationController : ControllerBase
 
             if (user == null)
             {
+                _logger.LogWarning("Login failed: no user with the supplied email address (IP {ClientIp})", clientIp);
                 await this._wafService.RecordFailedLoginAsync(
                     ipAddress: HttpContext.Connection.RemoteIpAddress,
                     attemptedEmail: request.EmailAddress,
@@ -317,53 +347,83 @@ public class AuthenticationController : ControllerBase
                 });
             }
 
-            var normalised = this._passwordService.NormalisePassword(request.RawPassword, request.PasswordSha512);
-
-            // Legacy BCrypt account - can't verify without raw password.
-            // Trigger an email-based reset instead.
-            if (user.PasswordHash.StartsWith("$2a$") ||
-                user.PasswordHash.StartsWith("$2b$") ||
-                user.PasswordHash.StartsWith("$2y$"))
+            if (string.IsNullOrEmpty(user.PasswordHash))
             {
-                var (rawToken, tokenHash) = _passwordService.GeneratePasswordSetToken();
-
-                _db.UserPasswordSetTokens.Add(new PasswordSetTokenEntityModel
-                {
-                    Id = UUIDUtilities.GenerateV5(DatabaseObjectTypeEnum.User_PasswordSetToken),
-                    UserId = user.Id,
-                    TokenHash = tokenHash,
-                    Reason = PasswordSetTokenReasonEnum.Auxilium1BCryptMigration,
-                    ExpiresAtUtc = DateTime.UtcNow.AddHours(24),
-                    CreatedAtUtc = DateTime.UtcNow,
-                    CreatedByUserId = user.Id,
-                });
-                await _db.SaveChangesAsync();
-
-                var portalBaseUrl = await _systemSettings.GetStringAsync(
-                    SystemSettingKeyEnum.Instance_Navigation_PortalBaseUrl
+                _logger.LogWarning("Login failed: user {UserId} has no password set", user.Id);
+                await this._wafService.RecordFailedLoginAsync(
+                    ipAddress: HttpContext.Connection.RemoteIpAddress,
+                    attemptedEmail: request.EmailAddress,
+                    user: user,
+                    failureReason: LoginAttemptFailureReasonEnum.InvalidPassword
                 );
-
-                await _messageQueueProducer.PublishAsync(new EmailQueueMessage
-                {
-                    TargetUserId = user.Id,
-                    Subject = "Action required: please reset your password",
-                    TemplateName = "PasswordMigrationRequired",
-                    Priority = EmailPriorityEnum.High,
-                    TemplateData = new Dictionary<string, string>
-                    {
-                        ["set_password_link"] = $"{portalBaseUrl}/set-initial-password?token={Uri.EscapeDataString(rawToken)}"
-                    }
-                });
-
-                // Return 401 with a distinct detail string the frontend can key off
                 return StatusCode(StatusCodes.Status401Unauthorized, new FailureResponseModel
                 {
-                    Detail = "PasswordResetRequired"
+                    Detail = "Invalid credentials"
                 });
             }
 
-            if (!_passwordService.VerifyPassword(normalised, user.PasswordHash))
+            if (await this._wafService.IsUserBlacklistedAsync(user) != null)
             {
+                _logger.LogWarning("Login refused: user {UserId} is locked out by the firewall (IP {ClientIp})", user.Id, clientIp);
+                await this._wafService.RecordFailedLoginAsync(
+                    ipAddress: HttpContext.Connection.RemoteIpAddress,
+                    attemptedEmail: request.EmailAddress,
+                    user: user,
+                    failureReason: LoginAttemptFailureReasonEnum.AccountLocked
+                );
+                return StatusCode(StatusCodes.Status401Unauthorized, new FailureResponseModel
+                {
+                    Detail = "Invalid credentials"
+                });
+            }
+
+            var normalised = this._passwordService.NormalisePassword(request.RawPassword, null);
+
+            var isLegacyBCrypt =
+                user.PasswordHash.StartsWith("$2a$") ||
+                user.PasswordHash.StartsWith("$2b$") ||
+                user.PasswordHash.StartsWith("$2y$");
+
+            bool passwordValid;
+            if (isLegacyBCrypt)
+            {
+                if (string.IsNullOrEmpty(request.RawPassword))
+                {
+                    _logger.LogWarning("Login failed: user {UserId} has a legacy BCrypt hash but no raw password was supplied", user.Id);
+                    return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                    {
+                        Detail = "rawPassword is required for this account"
+                    });
+                }
+
+                var aux1PreHashed = Convert.ToBase64String(
+                    System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(request.RawPassword))
+                );
+
+                passwordValid = _passwordService.VerifyPassword(aux1PreHashed, user.PasswordHash);
+
+                if (!passwordValid)
+                {
+                    _logger.LogWarning("Legacy BCrypt verification failed for user {UserId}", user.Id);
+                }
+                else
+                {
+                    user.PasswordHash = _passwordService.HashPassword(normalised);
+                    user.LastUpdatedAtUtc = DateTime.UtcNow;
+                    user.LastUpdatedByUserId = user.Id;
+                    await _db.SaveChangesAsync();
+
+                    _logger.LogInformation("Upgraded legacy BCrypt password hash to Argon2 for user {UserId}", user.Id);
+                }
+            }
+            else
+            {
+                passwordValid = _passwordService.VerifyPassword(normalised, user.PasswordHash);
+            }
+
+            if (!passwordValid)
+            {
+                _logger.LogWarning("Login failed: incorrect password for user {UserId}", user.Id);
                 await this._wafService.RecordFailedLoginAsync(
                     ipAddress: HttpContext.Connection.RemoteIpAddress,
                     attemptedEmail: request.EmailAddress,
@@ -378,6 +438,7 @@ public class AuthenticationController : ControllerBase
 
             if (!user.AllowLogin)
             {
+                _logger.LogWarning("Login failed: user {UserId} is not allowed to log in", user.Id);
                 await this._wafService.RecordFailedLoginAsync(
                     ipAddress: HttpContext.Connection.RemoteIpAddress,
                     attemptedEmail: request.EmailAddress,
@@ -486,8 +547,11 @@ public class AuthenticationController : ControllerBase
                 throw new UnauthorizedAccessException("TOTP not configured for this account");
             }
 
+            await EnsureSecondFactorMayBeAttemptedAsync(user);
+
             if (!(await _totpService.ValidateUserTotpAsync(user.Id, request.TotpCode)))
             {
+                await RecordSecondFactorFailureAsync(user);
                 throw new UnauthorizedAccessException("Invalid TOTP code");
             }
 
@@ -551,6 +615,8 @@ public class AuthenticationController : ControllerBase
                     throw new UnauthorizedAccessException("Account blocked from logging in by the Auxilium IT department.");
                 }
 
+                await EnsureSecondFactorMayBeAttemptedAsync(user);
+
                 // hash the provided recovery code and look for a match
                 var codeHash = HashingUtilities.SHA256Hash(request.RecoveryCode);
 
@@ -562,6 +628,7 @@ public class AuthenticationController : ControllerBase
 
                 if (recoveryCode == null)
                 {
+                    await RecordSecondFactorFailureAsync(user);
                     throw new UnauthorizedAccessException("Invalid recovery code");
                 }
 
@@ -577,6 +644,12 @@ public class AuthenticationController : ControllerBase
                     "User {UserId} completed MFA login using recovery code {CodeId}",
                     user.Id,
                     recoveryCode.Id
+                );
+
+                await this._wafService.RecordSuccessfulLoginAsync(
+                    ipAddress: HttpContext.Connection.RemoteIpAddress,
+                    email: user.EmailAddress,
+                    user: user
                 );
             });
 
@@ -639,8 +712,17 @@ public class AuthenticationController : ControllerBase
                 });
             }
 
+            if (!user.AllowLogin || await this._wafService.IsUserBlacklistedAsync(user) != null)
+            {
+                return StatusCode(StatusCodes.Status401Unauthorized, new FailureResponseModel { Detail = "Invalid session" });
+            }
+
+            var passwordPolicyError = await CheckPasswordPolicyAsync(request.RawPassword);
+            if (passwordPolicyError != null)
+                return passwordPolicyError;
+
             // hash and set the new password
-            var normalised = _passwordService.NormalisePassword(request.RawPassword, request.PasswordSha512);
+            var normalised = _passwordService.NormalisePassword(request.RawPassword, null);
             user.PasswordHash = _passwordService.HashPassword(normalised);
             user.MustChangePassword = false;
             user.LastUpdatedAtUtc = DateTime.UtcNow;
@@ -710,6 +792,14 @@ public class AuthenticationController : ControllerBase
             }
 
             var user = refreshToken.CreatedByUser;
+
+            if (!user.AllowLogin || user.MustChangePassword || await this._wafService.IsUserBlacklistedAsync(user) != null)
+            {
+                this._db.UserRefreshTokens.Remove(refreshToken);
+                await this._db.SaveChangesAsync();
+                this._logger.LogWarning("Refresh refused for user {UserId}: account blocked, locked or must change password", user.Id);
+                throw new UnauthorizedAccessException("Invalid or expired refresh token");
+            }
 
             // create new access and refresh tokens
             var userData = new Dictionary<string, object>
@@ -833,23 +923,109 @@ public class AuthenticationController : ControllerBase
 
 
     [AllowAnonymous]
+    [HttpPost("forgot-password")]
+    [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult> ForgotPassword(
+        [FromBody] ForgotPasswordRequestModel request)
+    {
+        // always the same response whether or not the address matches an account, so this can't be used to enumerate users
+        var genericResponse = StatusCode(StatusCodes.Status200OK, new { success = true });
+
+        try
+        {
+            if (string.IsNullOrEmpty(request.RecaptchaToken))
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                {
+                    Detail = "reCAPTCHA token is required"
+                });
+            }
+
+            var clientIp = HttpContext.Connection.RemoteIpAddress?.ToString();
+            var captchaPassed = await _captchaService.VerifyRecaptchaAsync(request.RecaptchaToken, clientIp);
+            if (!captchaPassed)
+            {
+                // matches login: logged, not enforced. the per-account cooldown below limits email spam
+                _logger.LogWarning("Forgot password: reCAPTCHA verification failed - NOT enforced (IP {ClientIp})", clientIp);
+            }
+
+            var emailAddress = request.EmailAddress.Trim();
+            var user = await _db.Users.FirstOrDefaultAsync(u => u.EmailAddress == emailAddress);
+
+            if (user == null)
+            {
+                _logger.LogInformation("Forgot password: no user with the supplied email address (IP {ClientIp})", clientIp);
+                return genericResponse;
+            }
+
+            // blocked accounts (and admin-created accounts still waiting on their welcome link) can't self-serve a reset,
+            // otherwise setting the password would let them back in
+            if (!user.AllowLogin)
+            {
+                _logger.LogWarning("Forgot password: user {UserId} is not allowed to log in, no reset sent", user.Id);
+                return genericResponse;
+            }
+
+            if (user.DeletionRequested)
+            {
+                _logger.LogWarning("Forgot password: user {UserId} has requested deletion, no reset sent", user.Id);
+                return genericResponse;
+            }
+
+            var result = await PasswordSetLinkUtilities.IssueAsync(
+                db: _db,
+                passwordService: _passwordService,
+                systemSettings: _systemSettings,
+                messageQueue: _messageQueueProducer,
+                user: user,
+                reason: PasswordSetTokenReasonEnum.PasswordReset,
+                actorUserId: user.Id
+            );
+
+            if (result == PasswordSetLinkUtilities.IssueResult.CoolingDown)
+            {
+                _logger.LogInformation("Forgot password: reset for user {UserId} already sent recently, skipping", user.Id);
+                return genericResponse;
+            }
+
+            _logger.LogInformation("Self-service password reset token generated for user {UserId} (IP {ClientIp})", user.Id, clientIp);
+
+            return genericResponse;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error during forgot password request");
+            return StatusCode(StatusCodes.Status500InternalServerError, new FailureResponseModel
+            {
+                Detail = "An error occurred while requesting a password reset"
+            });
+        }
+    }
+
+
+    [AllowAnonymous]
     [HttpPost("set-initial-password")]
     [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult> SetPassword(
     [FromBody] InitialSetPasswordRequestModel request)
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(request.RawPassword) && string.IsNullOrWhiteSpace(request.PasswordSha512))
+            if (string.IsNullOrWhiteSpace(request.RawPassword))
             {
                 return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
                 {
                     Detail = "A password must be provided"
                 });
             }
+
+            var passwordPolicyError = await CheckPasswordPolicyAsync(request.RawPassword);
+            if (passwordPolicyError != null)
+                return passwordPolicyError;
 
             // hash the incoming token to match against stored hash
             var tokenHash = _passwordService.HashToken(request.Token);
@@ -861,9 +1037,10 @@ public class AuthenticationController : ControllerBase
                     !t.UsedAtUtc.HasValue &&
                     t.ExpiresAtUtc > DateTime.UtcNow);
 
+            // 400 rather than 401 - the portal's BFF treats any 401 as an expired session and bounces to /login
             if (token == null)
             {
-                return StatusCode(StatusCodes.Status401Unauthorized, new FailureResponseModel
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
                 {
                     Detail = "Invalid or expired token"
                 });
@@ -872,9 +1049,9 @@ public class AuthenticationController : ControllerBase
             var user = token.User;
             if (user == null)
             {
-                return StatusCode(StatusCodes.Status401Unauthorized, new FailureResponseModel
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
                 {
-                    Detail = "Invalid token"
+                    Detail = "Invalid or expired token"
                 });
             }
 
@@ -887,10 +1064,20 @@ public class AuthenticationController : ControllerBase
                 t.UsedAtUtc = DateTime.UtcNow;
 
             // hash and set the new password
-            var normalised = _passwordService.NormalisePassword(request.RawPassword, request.PasswordSha512);
+            var normalised = _passwordService.NormalisePassword(request.RawPassword, null);
             user.PasswordHash = _passwordService.HashPassword(normalised);
-            user.AllowLogin = true;
             user.MustChangePassword = false;
+
+            user.HasEmailAddressBeenVerified = true;
+
+            // only a new account's first password unlocks login - a reset must not undo an admin block
+            if (token.Reason == PasswordSetTokenReasonEnum.NewAccount)
+                user.AllowLogin = true;
+
+            // sign out everywhere else - the old password may be why they're resetting
+            var refreshTokens = _db.UserRefreshTokens.Where(rt => rt.CreatedByUserId == user.Id);
+            _db.UserRefreshTokens.RemoveRange(refreshTokens);
+
             user.LastUpdatedAtUtc = DateTime.UtcNow;
             user.LastUpdatedByUserId = user.Id;
 
@@ -919,6 +1106,76 @@ public class AuthenticationController : ControllerBase
             });
         }
     }
+
+    private const int MaximumSecondFactorFailuresPerWindow = 5;
+
+    private async Task EnsureSecondFactorMayBeAttemptedAsync(UserEntityModel user)
+    {
+        if (await this._wafService.IsUserBlacklistedAsync(user) != null)
+        {
+            _logger.LogWarning("Second factor refused: user {UserId} is locked out by the firewall", user.Id);
+            throw new UnauthorizedAccessException("Invalid or expired MFA session");
+        }
+
+        var windowStart = DateTime.UtcNow.AddSeconds(-this._configuration.JWT.MfaTokenExpirationInSeconds);
+        var recentFailures = await _db.Log_LoginAttempts.CountAsync(a =>
+            a.TargetUserId == user.Id &&
+            !a.WasLoginSuccessful &&
+            a.FailureReason == LoginAttemptFailureReasonEnum.InvalidPassword &&
+            a.CreatedAtUtc >= windowStart);
+
+        if (recentFailures >= MaximumSecondFactorFailuresPerWindow)
+        {
+            _logger.LogWarning("Second factor refused: too many wrong codes for user {UserId}", user.Id);
+            throw new UnauthorizedAccessException("Too many incorrect codes, please log in again later");
+        }
+    }
+
+    private async Task RecordSecondFactorFailureAsync(UserEntityModel user)
+    {
+        var clientIp = HttpContext.Connection.RemoteIpAddress;
+
+        _db.Log_LoginAttempts.Add(new LogLoginAttemptEventEntityModel
+        {
+            Id = Guid.NewGuid(),
+            CreatedAtUtc = DateTime.UtcNow,
+            ClientIpAddress = clientIp != null ? this._wafService.NormaliseIpAddress(clientIp) : "unknown",
+            AttemptedEmailAddress = user.EmailAddress,
+            TargetUserId = user.Id,
+            WasLoginSuccessful = false,
+            WasBlockedByWaf = false,
+            FailureReason = LoginAttemptFailureReasonEnum.InvalidPassword,
+        });
+        await _db.SaveChangesAsync();
+
+        _logger.LogWarning("Wrong second-factor code for user {UserId} (IP {ClientIp})", user.Id, clientIp);
+
+        await this._wafService.ApplyLockoutIfNeededAsync(user);
+    }
+
+
+
+    private async Task<ActionResult?> CheckPasswordPolicyAsync(string? rawPassword)
+    {
+        if (string.IsNullOrEmpty(rawPassword))
+        {
+            return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+            {
+                Detail = "A password must be provided"
+            });
+        }
+
+        var (isValid, errors) = await PasswordPolicy.Validate(_systemSettings, rawPassword);
+        if (isValid)
+            return null;
+
+        return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+        {
+            Detail = string.Join(". ", errors) + "."
+        });
+    }
+
+
 
     private static string BuiltInDisplayName(string canonicalName)
     {

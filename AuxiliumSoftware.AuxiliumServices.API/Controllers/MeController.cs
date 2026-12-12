@@ -11,6 +11,9 @@ using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.EntityModels;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework.Enumerators;
 using AuxiliumSoftware.AuxiliumServices.Common.Services;
+using AuxiliumSoftware.AuxiliumServices.Common.Messaging.Models.Enumerators;
+using AuxiliumSoftware.AuxiliumServices.Common.Messaging.Models;
+using AuxiliumSoftware.AuxiliumServices.Common.Messaging.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -26,6 +29,7 @@ public class MeController : LoggedInControllerBase
     private readonly IUserDocumentService _userDocService;
     private readonly ICaseDocumentService _caseDocService;
     private readonly IPasswordService _passwordService;
+    private readonly IMessageQueueProducer _messageQueue;
 
     public MeController(
         ISystemSettingsService systemSettingsService,
@@ -37,13 +41,15 @@ public class MeController : LoggedInControllerBase
 
         IUserDocumentService userDocService,
         ICaseDocumentService caseDocService,
-        IPasswordService passwordService
+        IPasswordService passwordService,
+        IMessageQueueProducer messageQueue
         )
         : base(systemSettingsService, configuration, db, waf, logger, totpService)
     {
         _userDocService = userDocService;
         _caseDocService = caseDocService;
         _passwordService = passwordService;
+        _messageQueue = messageQueue;
     }
 
     [HttpGet("")]
@@ -173,66 +179,53 @@ public class MeController : LoggedInControllerBase
         }
     }
 
-    [HttpPost("change-password")]
+    /// <summary>
+    /// Emails the signed-in user a link to the set-password page.
+    ///
+    /// This replaces the old change-password endpoint, so the portal never handles a password in a form:
+    /// the new password is typed on the set-password page and sent from the browser straight to the API,
+    /// where it is checked against the password policy. Having to open the email also means a stolen session
+    /// on its own can't be used to change the password.
+    /// </summary>
+    [HttpPost("password-reset-link")]
     [ProducesResponseType(typeof(SuccessResponseModel), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status404NotFound)]
-    [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status429TooManyRequests)]
     [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status500InternalServerError)]
-    public async Task<ActionResult<SuccessResponseModel>> ChangePassword(
-        [FromBody] PasswordUpdateRequestModel request
-    )
+    public async Task<ActionResult<SuccessResponseModel>> SendMyPasswordResetLink()
     {
         try
         {
             var (user, error) = await GetCurrentUserAsync();
             if (error != null) return error;
 
-            var currentNormalized = this._passwordService.NormalisePassword(request.CurrentPasswordSha512, request.CurrentPasswordSha512);
-            var newNormalized = this._passwordService.NormalisePassword(request.NewPasswordSha512, request.NewPasswordSha512);
+            var result = await PasswordSetLinkUtilities.IssueAsync(
+                db: Db,
+                passwordService: _passwordService,
+                systemSettings: SystemSettings,
+                messageQueue: _messageQueue,
+                user: user!,
+                reason: PasswordSetTokenReasonEnum.PasswordReset,
+                actorUserId: user!.Id
+            );
 
-            if (currentNormalized == newNormalized)
+            if (result == PasswordSetLinkUtilities.IssueResult.CoolingDown)
             {
-                return StatusCode(StatusCodes.Status409Conflict, new FailureResponseModel
+                return StatusCode(StatusCodes.Status429TooManyRequests, new FailureResponseModel
                 {
-                    Detail = "New password may not be the same as the old password"
+                    Detail = "We sent you a link a few minutes ago. Please check your inbox and spam folder before asking for another."
                 });
             }
 
-            var userDoc = await Db.Users.FirstOrDefaultAsync(u => u.Id == user!.Id);
-            if (userDoc == null)
-            {
-                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel
-                {
-                    Detail = "User not found"
-                });
-            }
-
-            if (!_passwordService.VerifyPassword(currentNormalized, userDoc.PasswordHash))
-            {
-                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
-                {
-                    Detail = "Current password is incorrect"
-                });
-            }
-
-            var newPasswordHash = _passwordService.HashPassword(newNormalized);
-
-            userDoc.PasswordHash = newPasswordHash;
-            userDoc.LastUpdatedAtUtc = DateTime.UtcNow;
-
-            await Db.SaveChangesAsync();
-
-            this.Logger.LogInformation("User {UserId} changed their password", user!.Id);
+            this.Logger.LogInformation("User {UserId} asked for a password reset link", user.Id);
 
             return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());
         }
         catch (Exception ex)
         {
-            this.Logger.LogError(ex, "Failed to change password");
+            this.Logger.LogError(ex, "Failed to send password reset link");
             return StatusCode(StatusCodes.Status500InternalServerError, new FailureResponseModel
             {
-                Detail = "Error changing password"
+                Detail = "Error sending the password reset link"
             });
         }
     }
@@ -251,31 +244,67 @@ public class MeController : LoggedInControllerBase
             var (user, error) = await GetCurrentUserAsync();
             if (error != null) return error;
 
-            var currentNormalized = this._passwordService.NormalisePassword(request.CurrentPasswordSha512, request.CurrentPasswordSha512);
-
             var userDoc = await Db.Users.FirstOrDefaultAsync(u => u.Id == user!.Id);
             if (userDoc == null)
             {
-                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                return StatusCode(StatusCodes.Status404NotFound, new FailureResponseModel
                 {
                     Detail = "User not found"
                 });
             }
 
-            if (!_passwordService.VerifyPassword(currentNormalized, userDoc.PasswordHash))
+            if (userDoc.DeletionRequested)
             {
-                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
-                {
-                    Detail = "Current password is incorrect"
-                });
+                return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());
             }
 
+            var reason = UserDetailsUtilities.NormaliseText(request.Reason);
+
             userDoc.DeletionRequested = true;
-            userDoc.DeletionRequestReason = request.Reason;
+            userDoc.DeletionRequestReason = reason;
+            userDoc.LastUpdatedAtUtc = DateTime.UtcNow;
+            userDoc.LastUpdatedByUserId = userDoc.Id;
 
             await Db.SaveChangesAsync();
 
-            this.Logger.LogInformation("User {UserId} requested their account to be deleted", user!.Id);
+            var clientId = userDoc.Id;
+            var recipientIds = await Db.Users
+                .Where(u => u.Id != clientId && u.AllowLogin && (
+                    u.IsCaseWorkerManager ||
+                    Db.CaseWorkers.Any(cw => cw.UserId == u.Id &&
+                        Db.CaseClients.Any(cc => cc.CaseId == cw.CaseId && cc.UserId == clientId))))
+                .Select(u => u.Id)
+                .ToListAsync();
+
+            var portalBaseUrl = await SystemSettings.GetStringAsync(SystemSettingKeyEnum.Instance_Navigation_PortalBaseUrl);
+            foreach (var recipientId in recipientIds)
+            {
+                await _messageQueue.PublishAsync(new EmailQueueMessage
+                {
+                    TargetUserId = recipientId,
+                    Subject = "A client has asked for their account to be deleted",
+                    TemplateName = "AccountDeletionRequested",
+                    Priority = EmailPriorityEnum.Normal,
+                    TemplateData = new Dictionary<string, string>
+                    {
+                        ["client_user_id"] = clientId.ToString(),
+                        ["view_link"] = $"{portalBaseUrl}/users/{clientId}",
+                    }
+                });
+            }
+
+            if (recipientIds.Count == 0)
+            {
+                this.Logger.LogWarning(
+                    "User {UserId} requested account deletion but there is no case worker manager or case worker to tell",
+                    clientId
+                );
+            }
+
+            this.Logger.LogInformation(
+                "User {UserId} requested their account to be deleted; {Count} staff notified",
+                clientId, recipientIds.Count
+            );
 
             return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());
         }
@@ -288,6 +317,7 @@ public class MeController : LoggedInControllerBase
             });
         }
     }
+
 
     [HttpPost("onboarding")]
     [ProducesResponseType(typeof(SuccessResponseModel), StatusCodes.Status200OK)]

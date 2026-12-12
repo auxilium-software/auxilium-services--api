@@ -9,9 +9,8 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Models.UserLogin
         [JsonPropertyName("token")]
         public required string Token { get; set; }
 
+        [Required]
         [JsonPropertyName("rawPassword")]
-        public string? RawPassword { get; set; }
-        [JsonPropertyName("passwordSha512")]
-        public string? PasswordSha512 { get; set; }
+        public required string RawPassword { get; set; }
     }
 }

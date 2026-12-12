@@ -32,6 +32,7 @@ public class UserController : LoggedInControllerBase
 
     private readonly IUserDocumentService _userDocService;
     private readonly IMessageQueueProducer _messageQueue;
+    private readonly IPasswordService _passwordService;
 
     public UserController(
         ISystemSettingsService systemSettingsService,
@@ -42,12 +43,14 @@ public class UserController : LoggedInControllerBase
         ITotpService totpService,
 
         IUserDocumentService userDocService,
-        IMessageQueueProducer messageQueue
+        IMessageQueueProducer messageQueue,
+        IPasswordService passwordService
         )
         : base(systemSettingsService, configuration, db, waf, logger, totpService)
     {
         _userDocService = userDocService;
         _messageQueue = messageQueue;
+        _passwordService = passwordService;
     }
 
     [HttpGet("")]
@@ -247,9 +250,27 @@ public class UserController : LoggedInControllerBase
             var totpError = await RequireTotpAsync(user!.Id);
             if (totpError != null) return totpError;
 
+            if (!UserDetailsUtilities.IsSafeEmailAddress(request.EmailAddress))
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                {
+                    Detail = "Please enter a valid email address"
+                });
+            }
+
+            if (!UserDetailsUtilities.IsSafeFullName(request.FullName))
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
+                {
+                    Detail = UserDetailsUtilities.FullNameRules
+                });
+            }
+
+            var emailAddress = request.EmailAddress.Trim();
+
             // check for existing email
             var emailExists = await Db.Users
-                .AnyAsync(u => u.EmailAddress == request.EmailAddress);
+                .AnyAsync(u => u.EmailAddress == emailAddress);
 
             if (emailExists)
             {
@@ -266,8 +287,8 @@ public class UserController : LoggedInControllerBase
                 Id = userId,
                 CreatedAtUtc = DateTime.UtcNow,
                 CreatedByUserId = user.Id,
-                EmailAddress = request.EmailAddress,
-                FullName = request.FullName,
+                EmailAddress = emailAddress,
+                FullName = UserDetailsUtilities.NormaliseText(request.FullName)!,
                 LanguagePreference = request.LanguagePreference,
                 PasswordHash = string.Empty, // no password yet - set via token
                 AllowLogin = false,          // locked until password is set
@@ -282,9 +303,8 @@ public class UserController : LoggedInControllerBase
             Db.Users.Add(newUser);
 
             // generate password-set token
-            var rawTokenBytes = RandomNumberGenerator.GetBytes(32);
-            var rawToken = Convert.ToBase64String(rawTokenBytes);
-            var tokenHash = Convert.ToBase64String(SHA256.HashData(rawTokenBytes));
+            // must come from PasswordService so it matches HashToken() in set-initial-password
+            var (rawToken, tokenHash) = _passwordService.GeneratePasswordSetToken();
 
             var passwordToken = new PasswordSetTokenEntityModel
             {

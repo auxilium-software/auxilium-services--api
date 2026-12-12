@@ -1,16 +1,15 @@
 ﻿using AuxiliumSoftware.AuxiliumServices.API.Common.ControllerBases;
 using AuxiliumSoftware.AuxiliumServices.API.Models;
 using AuxiliumSoftware.AuxiliumServices.API.Models.UserLogin;
-using AuxiliumSoftware.AuxiliumServices.API.Models.UserRefresh;
-using AuxiliumSoftware.AuxiliumServices.Common.Configuration;
 using AuxiliumSoftware.AuxiliumServices.Common.EntityFramework;
 using AuxiliumSoftware.AuxiliumServices.Common.Services;
-using AuxiliumSoftware.AuxiliumServices.Common.Services.Implementations;
 using AuxiliumSoftware.AuxiliumServices.Common.Utilities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using System.Security.Claims;
 
 namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
 {
@@ -19,68 +18,57 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Controllers
     [Tags("Authentication")]
     public class AuthenticationAuthenticatedController : LoggedInControllerBase
     {
-        private readonly ICaptchaService _captchaService;
-        private readonly IPasswordService _passwordService;
-        private readonly ITokenService _tokenService;
-
         public AuthenticationAuthenticatedController(
             ISystemSettingsService systemSettingsService,
             IConfiguration configuration,
             AuxiliumDbContext db,
             IWebApplicationFirewallService waf,
             ILogger<AuthenticationAuthenticatedController> logger,
-            ITotpService totpService,
-
-            ICaptchaService captchaService,
-            IPasswordService passwordService,
-            ITokenService tokenService
+            ITotpService totpService
             )
             : base(systemSettingsService, configuration, db, waf, logger, totpService)
         {
-            _captchaService = captchaService;
-            _passwordService = passwordService;
-            _tokenService = tokenService;
         }
 
 
+        [AllowAnonymous]
         [HttpPost("logout")]
-        [Authorize]
         [ProducesResponseType(typeof(SuccessResponseModel), StatusCodes.Status200OK)]
-        [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status400BadRequest)]
-        [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(typeof(FailureResponseModel), StatusCodes.Status500InternalServerError)]
         [ProducesDefaultResponseType]
-        public async Task<ActionResult<SuccessResponseModel>> Logout()
+        public async Task<ActionResult<SuccessResponseModel>> Logout(
+            [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] LogoutRequestModel? request
+        )
         {
             try
             {
-                // grab the current user id from token
-                var userId = User.FindFirst("sub")?.Value;
-                if (string.IsNullOrEmpty(userId))
+                Guid? userId = null;
+
+                var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? User.FindFirst("sub")?.Value;
+                if (User.Identity?.IsAuthenticated == true && Guid.TryParse(userIdClaim, out var fromAccessToken))
                 {
-                    return StatusCode(StatusCodes.Status401Unauthorized, new FailureResponseModel
-                    {
-                        Detail = "User ID not found in token"
-                    });
+                    userId = fromAccessToken;
+                }
+                else if (!string.IsNullOrWhiteSpace(request?.RefreshToken))
+                {
+                    var tokenHash = HashingUtilities.SHA256Hash(request.RefreshToken);
+                    userId = await this.Db.UserRefreshTokens
+                        .Where(rt => rt.TokenHash == tokenHash)
+                        .Select(rt => (Guid?)rt.CreatedByUserId)
+                        .FirstOrDefaultAsync();
                 }
 
-                if (!Guid.TryParse(userId, out var userGuid))
+                if (userId == null)
                 {
-                    return StatusCode(StatusCodes.Status400BadRequest, new FailureResponseModel
-                    {
-                        Detail = "Invalid user ID format"
-                    });
+                    return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());
                 }
 
-                var strategy = this.Db.Database.CreateExecutionStrategy();
-
-                // delete all the refresh tokens for this user
-                var tokens = this.Db.UserRefreshTokens.Where(rt => rt.CreatedByUserId == userGuid);
+                var tokens = this.Db.UserRefreshTokens.Where(rt => rt.CreatedByUserId == userId.Value);
                 this.Db.UserRefreshTokens.RemoveRange(tokens);
 
                 await this.Db.SaveChangesAsync();
 
-                this.Logger.LogInformation("User {UserId} logged out successfully", userGuid);
+                this.Logger.LogInformation("User {UserId} logged out successfully", userId.Value);
 
                 return StatusCode(StatusCodes.Status200OK, new SuccessResponseModel());
             }
