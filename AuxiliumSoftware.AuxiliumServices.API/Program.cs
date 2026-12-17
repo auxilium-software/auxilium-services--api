@@ -204,6 +204,7 @@ builder.Services.AddScoped<IUserAdditionalPropertyDefinitionService, UserAdditio
 
 builder.Services.AddScoped<ICaseMergeService, CaseMergeService>();
 builder.Services.AddScoped<IUserMergeService, UserMergeService>();
+builder.Services.AddScoped<ICaseDeletionService, CaseDeletionService>();
 
 builder.Services.AddScoped<IWebApplicationFirewallService, WebApplicationFirewallService>();
 builder.Services.AddScoped<ITotpService, TotpService>();

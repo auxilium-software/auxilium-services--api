@@ -80,11 +80,13 @@ namespace AuxiliumSoftware.AuxiliumServices.API.Common.Utilities
                 return false;
             }
 
+            /*
             if (parsed < EarliestDateOfBirth || parsed > DateOnly.FromDateTime(DateTime.UtcNow))
             {
                 error = "Date of birth is out of range";
                 return false;
             }
+            */
 
             dateOfBirth = parsed;
             return true;
