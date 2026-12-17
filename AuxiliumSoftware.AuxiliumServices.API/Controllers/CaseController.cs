@@ -204,7 +204,9 @@ public class CaseController : LoggedInControllerBase
         [FromQuery] string? sortBy = "createdAt",
         [FromQuery] string? sortOrder = "desc",
         [FromQuery] string? status = null,
-        [FromQuery] string? search = null
+        [FromQuery] string? search = null,
+        [FromQuery] Guid? clientId = null,
+        [FromQuery] Guid? workerId = null
         )
     {
         try
@@ -226,6 +228,18 @@ public class CaseController : LoggedInControllerBase
                     (c.CustomReference ?? "").Contains(search) ||
                     (c.Title ?? "").Contains(search) ||
                     (c.Description ?? "").Contains(search));
+            }
+
+            if (clientId.HasValue)
+            {
+                var clientIdValue = clientId.Value;
+                query = query.Where(c => c.Clients!.Any(cl => cl.UserId == clientIdValue));
+            }
+
+            if (workerId.HasValue)
+            {
+                var workerIdValue = workerId.Value;
+                query = query.Where(c => c.Workers!.Any(w => w.UserId == workerIdValue));
             }
 
             return StatusCode(StatusCodes.Status200OK, await BuildPageAsync(query, user!, page, pageSize, sortBy, sortOrder));
